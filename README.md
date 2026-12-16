@@ -2,7 +2,7 @@
 
 O Sky Voice 1.3.0 é um leitor de texto nativo para macOS. Cole ou digite uma resposta, escolha uma voz e ouça a leitura em português. Ao terminar, o app salva **um arquivo WAV por leitura**. Abra esse arquivo para ouvir novamente sem gerar áudio nem gastar créditos.
 
-O código do Sky Voice foi gerado com **Skydive e Codex por meio de comandos de voz**. A implementação usa Swift, AppKit, AVFoundation e AudioToolbox.
+O código do Sky Voice foi gerado com Skydive e Codex usando apenas comandos de voz. A implementação usa Swift, AppKit, AVFoundation e AudioToolbox.
 
 | Modo | Onde ocorre a síntese | Como começar | Velocidade |
 | --- | --- | --- | --- |
