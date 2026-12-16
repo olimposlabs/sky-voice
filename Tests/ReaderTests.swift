@@ -5,11 +5,11 @@ private final class MockLocal: LocalReading {
     var active = false
     var paused = false
     var progress: ((NSRange) -> Void)?
-    var completion: ((Result<Void, Error>) -> Void)?
+    var completion: ((Result<Data, Error>) -> Void)?
 
     func speak(text: String, voiceID: String, speed: Double,
                onProgress: @escaping (NSRange) -> Void,
-               onFinish: @escaping (Result<Void, Error>) -> Void) {
+               onFinish: @escaping (Result<Data, Error>) -> Void) {
         precondition(!active && voiceID == "local" && speed == 1.25)
         active = true
         progress = onProgress
@@ -28,7 +28,7 @@ private final class MockPlayer: AudioPlaying {
     var playing = false
     var completion: ((Bool) -> Void)?
     func prepare(_ data: Data, speed: Double, onFinish: @escaping (Bool) -> Void) throws {
-        if data == Data([1]) {
+        if data == syntheticMP3() {
             // A ElevenLabs já aplicou a velocidade no áudio recebido.
             precondition(speed == 1)
         } else {
@@ -153,7 +153,7 @@ private final class MockElevenRequests {
         if Task.isCancelled { sawCancellation = true }
         let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
             headerFields: ["Content-Type": status == 200 ? "audio/mpeg" : "application/json"])!
-        let payload = status == 200 ? Data([1]) : Data((marker + text).utf8)
+        let payload = status == 200 ? syntheticMP3() : Data((marker + text).utf8)
         return (payload, response)
     }
 
@@ -181,7 +181,15 @@ func runReaderTests() async throws {
     let service = OpenAISpeech { request in mock.open(request) }
     let elevenMock = MockElevenRequests()
     let eleven = ElevenLabsSpeech { request in try await elevenMock.respond(request) }
-    let reader = Reader(local: local, service: service, player: audio, elevenLabs: eleven)
+    let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        .appendingPathComponent(".build/ReaderTests-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let reader = Reader(local: local, service: service, player: audio, elevenLabs: eleven,
+                        archive: AudioArchive(directory: directory))
+    func checkCount(_ expected: Int) throws {
+        let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        precondition(files.count == expected && files.allSatisfy { $0.hasSuffix(".wav") })
+    }
     var highlight: NSRange?
     reader.onHighlight = { highlight = $0 }
     let demo = "Olá! Esta é uma demonstração."
@@ -202,9 +210,16 @@ func runReaderTests() async throws {
     reader.stop()
     precondition(reader.state == .idle && !local.active && highlight == nil)
     reader.readLocal(demo, voiceID: "local", speed: 1.25)
-    stale?(.success(()))
+    let demoWAV = try PCM.wav(Data([3, 0, 7, 0]), sampleRate: 22050)
+    stale?(.success(demoWAV))
     precondition(reader.state == .playing)
-    local.completion?(.success(()))
+    precondition(!FileManager.default.fileExists(atPath: directory.path))
+    local.completion?(.success(demoWAV))
+    try await waitFor { reader.state == .idle }
+    let localURL = reader.savedFile!
+    let localResult = try Data(contentsOf: localURL)
+    precondition(localResult == demoWAV)
+    try checkCount(1)
     precondition(reader.state == .idle && !reader.failed)
 
     reader.readOpenAI(demo, voice: "marin", speed: 1, key: " ")
@@ -230,12 +245,18 @@ func runReaderTests() async throws {
     precondition(reader.state == .paused && !audio.playing)
     let pausedInputs = await mock.inputs
     precondition(pausedInputs == [first])
+    try checkCount(1)
     reader.togglePause()
     try await waitFor { audio.prepared == 2 }
     let both = await mock.inputs
     precondition(both == [first, demo] && highlight?.location == 361)
     precondition(audio.wavSpeeds == [1.75, 1.75])
     audio.completion?(true)
+    try await waitFor { reader.state == .idle }
+    try checkCount(2)
+    let openResult = try Data(contentsOf: reader.savedFile!)
+    let openExpected = try PCM.wav(MockReaderSocket.pcm + MockReaderSocket.pcm)
+    precondition(openResult == openExpected)
     precondition(reader.state == .idle && !reader.failed && highlight == nil)
 
     reader.readOpenAI(demo, voice: "coral", speed: 1, key: marker)
@@ -258,6 +279,7 @@ func runReaderTests() async throws {
     let final = await mock.inputs
     precondition(final == [first, demo, first, demo])
     precondition(elevenMock.inputs.isEmpty)
+    try checkCount(2)
 
     let opening = String(repeating: "ó", count: 900)
     let closing = "Fim da segunda demonstração."
@@ -285,7 +307,14 @@ func runReaderTests() async throws {
     elevenMock.reply()
     try await waitFor { audio.playing }
     precondition(audio.prepared == startCount + 2)
+    try checkCount(2)
     audio.completion?(true)
+    try await waitFor { reader.state == .idle }
+    try checkCount(3)
+    let elevenResult = try Data(contentsOf: reader.savedFile!)
+    let decoded = try MP3Decoder.decode(syntheticMP3())
+    let elevenExpected = try PCM.wav(decoded + decoded, sampleRate: 44_100)
+    precondition(elevenResult == elevenExpected)
     precondition(reader.state == .idle && !reader.failed && highlight == nil)
 
     // Uma resposta da ElevenLabs já interrompida chega durante outra leitura.
@@ -302,6 +331,8 @@ func runReaderTests() async throws {
     try await waitFor { elevenMock.sawCancellation }
     precondition(reader.state == .playing && audio.playing && audio.prepared == startCount + 3)
     audio.completion?(true)
+    try await waitFor { reader.state == .idle }
+    try checkCount(4)
 
     // O corpo de erro simula um serviço que repetiu o marcador e o texto.
     let rejected = "Trecho recusado pelo transporte simulado."
@@ -329,4 +360,32 @@ func runReaderTests() async throws {
     precondition(reader.failed && !audio.playing && highlight == nil)
     precondition(audio.prepared == startCount + 3 && elevenMock.inputs.count == 4)
     precondition(!reader.message.contains(demo) && !reader.message.contains(marker))
+    try checkCount(4)
+
+    // O primeiro trecho já terminou, mas o segundo diverge ou é interrompido.
+    for interrupted in [false, true] {
+        reader.readOpenAI(first + "\n" + demo, voice: "marin", speed: 1, key: marker)
+        try await waitFor { audio.playing }
+        if !interrupted { await mock.replaceNextTranscript(with: "Texto diferente.") }
+        audio.playing = false
+        audio.completion?(true)
+        if interrupted {
+            try await waitFor { audio.playing }
+            let late = audio.completion
+            reader.stop()
+            late?(true)
+        }
+        try await waitFor { reader.state == .idle }
+        precondition(reader.savedFile == nil && reader.failed != interrupted)
+        try checkCount(4)
+    }
+
+    // Uma falha de disco é distinta de uma falha de síntese ou reprodução.
+    let denied = Reader(local: local, service: service, player: audio, elevenLabs: eleven,
+                        archive: AudioArchive(directory: localURL))
+    denied.readLocal(demo, voiceID: "local", speed: 1.25)
+    local.completion?(.success(demoWAV))
+    try await waitFor { denied.state == .idle }
+    precondition(denied.failed && denied.savedFile == nil && denied.message.contains("não salvo"))
+    try checkCount(4)
 }

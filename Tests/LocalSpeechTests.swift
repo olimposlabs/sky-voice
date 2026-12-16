@@ -6,31 +6,43 @@ private struct LocalTestFailure: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
-// Verifica o sinal no primeiro canal antes de o macOS reutilizar o buffer.
-private func voicedFrames(in buffer: AVAudioPCMBuffer) -> Int {
-    let count = Int(buffer.frameLength)
-    let step = buffer.stride
-    var frames = 0
-    let samples = stride(from: 0, to: count * step, by: step)
-    if let data = buffer.floatChannelData?[0] {
-        for i in samples where abs(data[i]) > 0.001 { frames += 1 }
-    } else if let data = buffer.int16ChannelData?[0] {
-        for i in samples where data[i].magnitude > 32 { frames += 1 }
-    } else if let data = buffer.int32ChannelData?[0] {
-        for i in samples where data[i].magnitude > 2_147_483 { frames += 1 }
+func runLocalBufferTests() throws {
+    // Conversão sem instanciar um sintetizador ou uma saída de áudio.
+    let format = AVAudioFormat(standardFormatWithSampleRate: 22_050, channels: 2)!
+    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4)!
+    buffer.frameLength = 4
+    for (i, value) in [Float(-1), 0, 1, 0.5].enumerated() {
+        buffer.floatChannelData![0][i] = value
+        buffer.floatChannelData![1][i] = i == 3 ? -value : value
     }
-    return frames
-}
+    let block = try LocalAudio.Block(buffer)
+    let expected = Data([0, 128, 0, 0, 255, 127, 0, 0])
+    precondition(block.samples == expected)
+    var builder = LocalAudio.Builder()
+    precondition((try? builder.finish(text: "Oi")) == nil)
+    try builder.append(block)
+    builder.mark([.init(offset: 0, range: NSRange(location: 0, length: 2))])
+    try builder.append(block)
+    builder.mark([.init(offset: 4, range: NSRange(location: 3, length: 4))])
+    let clip = try builder.finish(text: "Oi você")
+    let rate = try PCM.checkedRate(clip.wav)
+    precondition(rate == 22_050 && clip.wav.dropFirst(44) == expected + expected)
+    precondition(clip.words.count == 2 && clip.words[1].start == 5.0 / 22_050)
 
-private func collectSamples(_ output: AsyncStream<Int>.Continuation) -> AVSpeechSynthesizer.BufferCallback {
-    { buffer in
-        guard let pcm = buffer as? AVAudioPCMBuffer, pcm.frameLength > 1 else {
-            output.yield(-1)
-            output.finish()
-            return
-        }
-        output.yield(voicedFrames(in: pcm))
-    }
+    let other = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 44_100,
+                              channels: 1, interleaved: false)!
+    let mono = AVAudioPCMBuffer(pcmFormat: other, frameCapacity: 2)!
+    mono.frameLength = 2
+    mono.int16ChannelData![0][0] = -1
+    mono.int16ChannelData![0][1] = 42
+    let second = try LocalAudio.Block(mono)
+    precondition(second.samples == Data([255, 255, 42, 0]))
+    precondition((try? builder.append(second)) == nil, "A taxa não pode mudar no meio da leitura.")
+    var fallback = LocalAudio.Builder()
+    try fallback.append(second)
+    let words = try fallback.finish(text: "Oi você").words
+    precondition(words.map(\.range) == [NSRange(location: 0, length: 2), NSRange(location: 3, length: 4)])
+    precondition(words[1].start > words[0].start)
 }
 
 @MainActor
@@ -71,26 +83,19 @@ func runLocalSpeechTests() async throws {
 
 @MainActor
 private func checkSignal(_ utterance: AVSpeechUtterance, name: String) async throws {
-    let synth = AVSpeechSynthesizer()
-    let (stream, output) = AsyncStream<Int>.makeStream()
-    let timeout = Task {
-        try await Task.sleep(for: .seconds(20))
-        output.finish()
+    let clip = try await LocalSpeech.render(utterance)
+    let rate = try PCM.checkedRate(clip.wav)
+    let count = clip.wav.withUnsafeBytes { source -> Int in
+        var voiced = 0
+        for i in stride(from: 44, to: source.count, by: 2) {
+            let sample = source.loadUnaligned(fromByteOffset: i, as: Int16.self)
+            if Int16(littleEndian: sample).magnitude > 32 { voiced += 1 }
+        }
+        return voiced
     }
-    defer {
-        timeout.cancel()
-        output.finish()
-        synth.stopSpeaking(at: .immediate)
+    guard count >= 1000, !clip.words.isEmpty,
+          clip.words.allSatisfy({ NSMaxRange($0.range) <= utterance.speechString.utf16.count }) else {
+        throw LocalTestFailure("A voz \(name) não concluiu a síntese com áudio e destaques válidos.")
     }
-    synth.write(utterance, toBufferCallback: collectSamples(output))
-    var count = 0
-    var ended = false
-    for await frames in stream {
-        if frames == -1 { ended = true; break }
-        count += frames
-    }
-    guard ended, count >= 1000 else {
-        throw LocalTestFailure("A voz \(name) não concluiu a síntese com áudio suficiente em até 20 s.")
-    }
-    print("Síntese local em memória: \(name), \(count) amostras com sinal.")
+    print("Síntese local em memória: \(name), WAV \(rate) Hz, \(count) amostras com sinal, \(clip.words.count) destaques.")
 }

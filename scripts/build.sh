@@ -3,7 +3,12 @@ set -euo pipefail
 source "$(dirname "$0")/environment.sh"
 
 plutil -lint Resources/Info.plist
-app="$PWD/$(plutil -extract CFBundleName raw Resources/Info.plist).app"
+case "${1:-}" in
+    "") output="$PWD" ;;
+    --separate) output="$PWD/build" ;;
+    *) printf 'Uso: %s [--separate]\n' "$0" >&2; exit 2 ;;
+esac
+app="$output/$(plutil -extract CFBundleName raw Resources/Info.plist).app"
 executable=$(plutil -extract CFBundleExecutable raw Resources/Info.plist)
 icon=$(plutil -extract CFBundleIconFile raw Resources/Info.plist)
 ./scripts/icon.sh

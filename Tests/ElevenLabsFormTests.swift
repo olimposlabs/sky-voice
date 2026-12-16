@@ -15,15 +15,17 @@ private actor FormTransport {
         else { throw FormError("Destino inesperado no transporte simulado.") }
         let reply = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
                                     headerFields: ["Content-Type": "audio/mpeg"])!
-        return (Data([1, 2, 3]), reply)
+        return (syntheticMP3(), reply)
     }
 }
 
 @MainActor
 private final class FormPlayer: AudioPlaying {
     var plays = 0
+    var completion: ((Bool) -> Void)?
     func prepare(_ data: Data, speed: Double, onFinish: @escaping (Bool) -> Void) throws {
-        guard data == Data([1, 2, 3]) else { throw FormError("Áudio simulado inesperado.") }
+        guard data == syntheticMP3() else { throw FormError("Áudio simulado inesperado.") }
+        completion = onFinish
     }
     func play() -> Bool { plays += 1; return true }
     func pause() {}
@@ -37,12 +39,15 @@ func runElevenLabsFormTests() async throws {
     NSApplication.shared.setActivationPolicy(.prohibited)
     let transport = FormTransport()
     let player = FormPlayer()
+    let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        .appendingPathComponent(".build/FormTests-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: directory) }
     let reader = Reader(local: LocalSpeech(), service: OpenAISpeech { _ in
         throw FormError("Provedor incorreto.")
     }, player: player, elevenLabs: ElevenLabsSpeech { request in
         try await transport.respond(request)
-    })
-    let form = ReaderView(frame: NSRect(x: 0, y: 0, width: 700, height: 600),
+    }, archive: AudioArchive(directory: directory))
+    let form = ReaderView(frame: NSRect(x: 0, y: 0, width: 700, height: 636),
                           appName: "Sky Voice", reader: reader, voices: [])
     defer { form.closeSession() }
 
@@ -101,7 +106,8 @@ func runElevenLabsFormTests() async throws {
     guard reader.state == .idle, reader.failed, !reader.message.contains(suspect),
           player.plays == 0, await transport.requests == 0
     else { throw FormError("O bloqueio do cliente falhou.") }
-    print("ID suspeito bloqueado no formulário e no cliente. Zero requisições e zero reproduções.")
+    guard !FileManager.default.fileExists(atPath: directory.path) else { throw FormError("Arquivo indevido.") }
+    print("ID suspeito bloqueado no formulário e no cliente. Zero requisições, reproduções ou arquivos.")
 
     enter(validID, into: id)
     enter(validID, into: key) // Mudar só a chave também deve revalidar o ID.
@@ -112,5 +118,11 @@ func runElevenLabsFormTests() async throws {
     for _ in 0..<200 where reader.state == .loading { try await Task.sleep(for: .milliseconds(5)) }
     guard reader.state == .playing, player.plays == 1, await transport.requests == 1
     else { throw FormError("Um ID legítimo deveria passar exatamente uma vez.") }
-    print("ID válido aceito. Uma requisição e uma reprodução simuladas.")
+    player.completion?(true)
+    for _ in 0..<500 where reader.state == .saving { try await Task.sleep(for: .milliseconds(5)) }
+    guard let file = reader.savedFile, FileManager.default.fileExists(atPath: file.path),
+          controls.compactMap({ $0 as? NSButton }).contains(where: { $0.title == "Mostrar no Finder" && !$0.isHidden }),
+          controls.compactMap({ $0 as? NSTextField }).contains(where: { $0.stringValue.contains(file.lastPathComponent) })
+    else { throw FormError("Destino do WAV não apareceu no formulário.") }
+    print("ID válido aceito. Uma requisição e uma reprodução simuladas, um WAV de teste.")
 }

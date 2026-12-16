@@ -75,6 +75,8 @@ final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
     private let readButton = NSButton()
     private let pauseButton = NSButton()
     private let stopButton = NSButton()
+    private let location = NSTextField(labelWithString: "")
+    private let revealButton = NSButton()
 
     init(frame: NSRect, appName: String, reader: Reader, voices: [LocalVoice]) {
         self.heading = NSTextField(labelWithString: appName)
@@ -83,7 +85,7 @@ final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
         super.init(frame: frame)
         [logo, heading, subtitle, source, notice, paper, voiceLabel, voiceMenu, voiceIDLabel, voiceID, modelLabel, modelMenu,
          speedLabel, speedValue, speed, bottomLine, statusIcon, status, stopButton,
-         pauseButton, readButton].forEach(addSubview)
+         pauseButton, readButton, location, revealButton].forEach(addSubview)
         [warningIcon, warning, keyField, forgetButton].forEach(notice.addSubview)
         [editorLabel, counter, pasteButton, clearButton, divider, hint, scroll].forEach(paper.addSubview)
 
@@ -159,6 +161,11 @@ final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
         configure(pauseButton, "Pausar", "pause.fill", #selector(togglePause), large: true)
         configure(stopButton, "Parar", "stop.fill", #selector(stop), large: true)
         stopButton.toolTip = "Interromper a leitura (⌘.)"
+        location.font = .systemFont(ofSize: 12)
+        location.textColor = .secondaryLabelColor
+        location.lineBreakMode = .byTruncatingMiddle
+        location.isSelectable = true
+        configure(revealButton, "Mostrar no Finder", "folder", #selector(revealRecording))
         reader.onChange = { [weak self] in self?.refresh() }
         reader.onHighlight = { [weak self] in self?.mark($0) }
         switchMode()
@@ -216,7 +223,7 @@ final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
 
     override func layout() {
         super.layout()
-        let w = bounds.width, h = bounds.height
+        let w = bounds.width, h = bounds.height - 36
         let margin: CGFloat = 26
         let width = w - margin * 2
         let right = w - margin
@@ -270,6 +277,8 @@ final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
         let height = min(70, ceil(status.cell?.cellSize(forBounds:
             NSRect(x: 0, y: 0, width: statusWidth, height: 200)).height ?? 18))
         status.frame = NSRect(x: margin + 27, y: h - 42 - floor(height / 2), width: statusWidth, height: height)
+        location.frame = NSRect(x: margin, y: h + 1, width: width - (revealButton.isHidden ? 0 : 180), height: 20)
+        revealButton.frame = NSRect(x: right - 172, y: h - 6, width: 175, height: 30)
     }
 
     @objc private func switchMode() {
@@ -430,8 +439,13 @@ final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
         clearButton.isEnabled = idle && !editor.string.isEmpty
         pasteButton.isEnabled = idle
         readButton.isEnabled = idle && hasText && !missingVoice && idProblem == nil && !missingKey
-        stopButton.isEnabled = !idle
-        pauseButton.isEnabled = !idle
+        stopButton.isEnabled = !idle && reader.state != .saving
+        pauseButton.isEnabled = stopButton.isEnabled
+        let file = reader.savedFile
+        let path = ((file ?? reader.destination).path as NSString).abbreviatingWithTildeInPath
+        location.stringValue = file == nil ? "Salvamento automático em " + path : "Salvo em " + path
+        location.toolTip = location.stringValue
+        revealButton.isHidden = file == nil
         let paused = reader.state == .paused
         pauseButton.title = paused ? "Retomar" : "Pausar"
         pauseButton.image = symbol(paused ? "play.fill" : "pause.fill")
@@ -454,6 +468,7 @@ final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
         case .playing: icon = "waveform"
         case .paused: icon = "pause.circle"
         case .loading: icon = "hourglass"
+        case .saving: icon = "square.and.arrow.down"
         }
         statusIcon.image = symbol(icon)
         statusIcon.contentTintColor = failed ? .systemRed : (idle ? .secondaryLabelColor : .controlAccentColor)
@@ -501,6 +516,11 @@ final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
 
     @objc func togglePause() { reader.togglePause() }
     @objc func stop() { reader.stop() }
+
+    @objc private func revealRecording() {
+        guard let file = reader.savedFile else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([file])
+    }
 
     func closeSession() {
         reader.stop()

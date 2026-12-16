@@ -17,13 +17,14 @@ enum SkyVoiceApp {
 private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     private var window: NSWindow?
     private var content: ReaderView?
+    private var reader: Reader?
     private let appName = SkyVoiceApp.displayName
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         makeMenus()
         let screenSize = NSScreen.main?.visibleFrame.size ?? NSSize(width: 960, height: 780)
         let frame = NSRect(x: 0, y: 0, width: min(840, max(700, screenSize.width - 58)),
-                           height: min(700, max(600, screenSize.height - 40)))
+                           height: min(740, max(636, screenSize.height - 40)))
         let window = NSWindow(contentRect: frame,
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
@@ -34,10 +35,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         window.title = appName
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.contentMinSize = NSSize(width: 700, height: 600)
+        window.contentMinSize = NSSize(width: 700, height: 636)
         window.delegate = self
         let reader = Reader(local: LocalSpeech(), service: OpenAISpeech(transport: LiveRealtimeSocket.open),
-                            player: AudioPlayer(), elevenLabs: ElevenLabsSpeech(transport: SpeechHTTP.ephemeral))
+                            player: AudioPlayer(), elevenLabs: ElevenLabsSpeech(transport: SpeechHTTP.ephemeral),
+                            archive: AudioArchive(directory: AudioArchive.defaultDirectory))
+        self.reader = reader
         let content = ReaderView(frame: frame, appName: appName, reader: reader, voices: LocalSpeech.availableVoices())
         window.contentView = content
         window.initialFirstResponder = content.editor
@@ -50,6 +53,22 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard let reader, reader.state == .saving else { return true }
+        if reader.onSaveFinished == nil {
+            reader.onSaveFinished = { [weak sender] saved in
+                if saved { sender?.performClose(nil) }
+            }
+        }
+        return false
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let reader, reader.state == .saving else { return .terminateNow }
+        reader.onSaveFinished = { saved in sender.reply(toApplicationShouldTerminate: saved) }
+        return .terminateLater
+    }
+
     func windowWillClose(_ notification: Notification) { content?.closeSession() }
     func applicationWillTerminate(_ notification: Notification) { content?.closeSession() }
 

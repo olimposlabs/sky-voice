@@ -7,6 +7,7 @@ final class AudioPlayer: NSObject, AudioPlaying, AVAudioPlayerDelegate {
     private enum PlaybackError: Error { case invalidAudio }
     private var player: AVAudioPlayer?
     private var completion: ((Bool) -> Void)?
+    var currentTime: TimeInterval { player?.currentTime ?? 0 }
 
     func prepare(_ data: Data, speed: Double, onFinish: @escaping (Bool) -> Void) throws {
         stop()

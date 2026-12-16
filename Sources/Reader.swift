@@ -4,7 +4,7 @@ import Foundation
 protocol LocalReading: AnyObject {
     func speak(text: String, voiceID: String, speed: Double,
                onProgress: @escaping (NSRange) -> Void,
-               onFinish: @escaping (Result<Void, Error>) -> Void)
+               onFinish: @escaping (Result<Data, Error>) -> Void)
     func pause() -> Bool
     func resume() -> Bool
     func stop()
@@ -20,12 +20,13 @@ protocol AudioPlaying: AnyObject {
 
 @MainActor
 final class Reader {
-    enum State { case idle, loading, playing, paused }
+    enum State { case idle, loading, playing, paused, saving }
 
     private struct OnlineReading {
         let text: NSString
         let ranges: [NSRange]
         let playbackSpeed: Double
+        let source: Recording.Source
         let synthesize: @Sendable (String) async throws -> Data
         var index = 0
         var waitingToFetch = false
@@ -35,26 +36,36 @@ final class Reader {
     private let service: OpenAISpeech
     private let elevenLabs: ElevenLabsSpeech
     private let player: AudioPlaying
+    private let archive: AudioArchive
+    private var parts: [Data] = []
+    private var bufferedBytes = 0
+    private static let bufferLimit = 256 * 1024 * 1024
     private var online: OnlineReading?
     private var request: Task<Void, Never>?
     private var generation = UUID()
     private(set) var state: State = .idle
     private(set) var message = ""
     private(set) var failed = false
+    private(set) var savedFile: URL?
+    var destination: URL { archive.directory }
+    var onSaveFinished: ((Bool) -> Void)?
     var onChange: () -> Void = {}
     var onHighlight: (NSRange?) -> Void = { _ in }
 
-    init(local: LocalReading, service: OpenAISpeech, player: AudioPlaying, elevenLabs: ElevenLabsSpeech) {
+    init(local: LocalReading, service: OpenAISpeech, player: AudioPlaying, elevenLabs: ElevenLabsSpeech,
+         archive: AudioArchive) {
         self.local = local
         self.service = service
         self.player = player
         self.elevenLabs = elevenLabs
+        self.archive = archive
     }
 
     func readLocal(_ text: String, voiceID: String, speed: Double) {
         guard state == .idle, !voiceID.isEmpty,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let id = generation
+        savedFile = nil
         update(.playing)
         local.speak(text: text, voiceID: voiceID, speed: speed) { [weak self] range in
             guard let self, self.generation == id else { return }
@@ -62,7 +73,7 @@ final class Reader {
         } onFinish: { [weak self] result in
             guard let self, self.generation == id else { return }
             switch result {
-            case .success: self.finish("Leitura concluída")
+            case .success(let wav): self.save(Recording(source: .local, parts: [wav]))
             case .failure(let error): self.finish(error.localizedDescription, failed: true)
             }
         }
@@ -70,27 +81,28 @@ final class Reader {
 
     func readOpenAI(_ text: String, voice: String, speed: Double, key: String) {
         guard (0.5...2.0).contains(speed) else { return }
-        readOnline(text, limit: OpenAISpeech.byteLimit, playbackSpeed: speed) { [service] chunk in
+        readOnline(text, source: .openAI, limit: OpenAISpeech.byteLimit, playbackSpeed: speed) { [service] chunk in
             try await service.synthesize(text: chunk, voice: voice, key: key)
         }
     }
 
     func readElevenLabs(_ text: String, voiceID: String, model: ElevenLabsSpeech.Model,
                         speed: Double, key: String) {
-        readOnline(text, limit: SpeechChunks.byteLimit, playbackSpeed: 1) { [elevenLabs] chunk in
+        readOnline(text, source: .elevenLabs, limit: SpeechChunks.byteLimit, playbackSpeed: 1) { [elevenLabs] chunk in
             try await elevenLabs.synthesize(text: chunk, voiceID: voiceID, model: model, speed: speed, key: key)
         }
     }
 
     // O provedor e as opções ficam definidos no clique, para todos os trechos desta leitura.
-    private func readOnline(_ text: String, limit: Int, playbackSpeed: Double,
+    private func readOnline(_ text: String, source: Recording.Source, limit: Int, playbackSpeed: Double,
                             synthesize: @escaping @Sendable (String) async throws -> Data) {
         guard state == .idle else { return }
+        savedFile = nil
         do {
             let ranges = try SpeechChunks.split(text, limit: limit)
             guard !ranges.isEmpty else { return }
             online = OnlineReading(text: text as NSString, ranges: ranges,
-                                   playbackSpeed: playbackSpeed, synthesize: synthesize)
+                                   playbackSpeed: playbackSpeed, source: source, synthesize: synthesize)
             fetchNext()
         } catch {
             finish(error.localizedDescription, failed: true)
@@ -103,6 +115,7 @@ final class Reader {
         guard let job = online else { return }
         let id = generation
         let index = job.index
+        let source = job.source
         let count = job.ranges.count
         let range = job.ranges[index]
         update(.loading)
@@ -115,8 +128,15 @@ final class Reader {
                 try self.player.prepare(data, speed: job.playbackSpeed) { [weak self] success in
                     guard let self, self.generation == id, self.online?.index == index else { return }
                     guard success else { return self.audioError() }
+                    // Apenas após o término efetivo do som, nunca ao receber a resposta.
+                    self.bufferedBytes += data.count
+                    if self.bufferedBytes <= Self.bufferLimit { self.parts.append(data) }
+                    else { self.parts.removeAll() }
                     if index + 1 == count {
-                        self.finish("Leitura concluída")
+                        guard self.bufferedBytes <= Self.bufferLimit, self.parts.count == count else {
+                            return self.finish("Áudio não salvo. Leitura maior que 256 MiB.", failed: true)
+                        }
+                        self.save(Recording(source: source, parts: self.parts))
                     } else {
                         self.online?.index += 1
                         // A pausa pode chegar entre o fim do áudio e este callback.
@@ -142,6 +162,30 @@ final class Reader {
         }
     }
 
+    private func save(_ recording: Recording) {
+        // Solte o texto e a operação de síntese (que contém a chave) antes de gravar.
+        generation = UUID()
+        if online != nil { player.stop() } else { local.stop() }
+        online = nil
+        parts.removeAll()
+        bufferedBytes = 0
+        onHighlight(nil)
+        update(.saving)
+        request = Task { [weak self, archive] in
+            do {
+                let url = try await archive.save(recording)
+                self?.savedFile = url
+                self?.finish("Leitura concluída e salva")
+            } catch {
+                let reason = (error as? AudioArchive.Failure) ?? .write
+                self?.finish("Áudio não salvo. " + reason.localizedDescription, failed: true)
+            }
+            let notify = self?.onSaveFinished
+            self?.onSaveFinished = nil
+            notify?(self?.savedFile != nil)
+        }
+    }
+
     private func audioError() {
         finish("Não foi possível reproduzir o áudio recebido. Tente outra voz.", failed: true)
     }
@@ -153,7 +197,7 @@ final class Reader {
 
     func togglePause() {
         switch state {
-        case .idle: break
+        case .idle, .saving: break
         case .loading: update(.paused)
         case .playing:
             if online != nil { player.pause() }
@@ -173,7 +217,7 @@ final class Reader {
     }
 
     func stop() {
-        if state != .idle { finish("Leitura interrompida") }
+        if state != .idle && state != .saving { finish("Leitura interrompida") }
     }
 
     func clearMessage() {
@@ -192,8 +236,12 @@ final class Reader {
         generation = UUID()
         request?.cancel()
         request = nil
-        if online != nil { player.stop() } else { local.stop() }
+        if state != .saving {
+            if online != nil { player.stop() } else { local.stop() }
+        }
         online = nil
+        parts.removeAll()
+        bufferedBytes = 0
         onHighlight(nil)
         state = .idle
         self.message = position + message
@@ -209,6 +257,7 @@ final class Reader {
         case .playing: message = "Lendo" + detail
         case .loading: message = "Gerando áudio" + detail
         case .paused: message = "Em pausa" + detail
+        case .saving: message = "Salvando áudio…"
         case .idle: message = ""
         }
         onChange()

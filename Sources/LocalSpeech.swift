@@ -9,21 +9,26 @@ struct LocalVoice {
 }
 
 private enum LocalSpeechError: LocalizedError {
-    case missingVoice, emptyText, interrupted
+    case missingVoice, emptyText, interrupted, format, tooLong
 
     var errorDescription: String? {
         switch self {
         case .missingVoice: return "A voz não está disponível neste Mac. Selecione outra voz em português."
         case .emptyText: return "Cole ou digite um texto para começar."
         case .interrupted: return "O macOS interrompeu a leitura. Tente novamente."
+        case .format: return "A voz não produziu áudio compatível. Tente outra voz."
+        case .tooLong: return "A leitura excede 256 MiB de áudio local. Divida o texto em partes."
         }
     }
 }
 
 @MainActor
 final class LocalSpeech {
-    private var synthesizer: AVSpeechSynthesizer?
-    private var delegate: SpeechEvents?
+    private let player = AudioPlayer()
+    private var rendering: Task<Void, Never>?
+    private var tracking: Task<Void, Never>?
+    private var paused = false
+    private var completion: ((Result<Data, Error>) -> Void)?
 
     // Uma extensão de terceiros pode usar serviços externos. Oferecemos só
     // vozes da Apple que o sistema consegue abrir pelo identificador local.
@@ -83,73 +88,244 @@ final class LocalSpeech {
 
     func speak(text: String, voiceID: String, speed: Double,
                onProgress: @escaping (NSRange) -> Void,
-               onFinish: @escaping (Result<Void, Error>) -> Void) {
+               onFinish: @escaping (Result<Data, Error>) -> Void) {
         stop()
+        completion = onFinish
         do {
             let utterance = try Self.utterance(text: text, voiceID: voiceID, speed: speed)
-            let synthesizer = AVSpeechSynthesizer()
-            // Cada leitura tem seu próprio delegado. Eventos já enfileirados
-            // de uma leitura interrompida não afetam a próxima.
-            let delegate = SpeechEvents { [weak self] origin, event in
-                guard let self, self.delegate === origin else { return }
-                switch event {
-                case .progress(let range):
-                    onProgress(range)
-                case .finished, .cancelled:
-                    self.delegate = nil
-                    self.synthesizer = nil
-                    if case .cancelled = event { onFinish(.failure(LocalSpeechError.interrupted)) }
-                    else { onFinish(.success(())) }
+            rendering = Task { [weak self] in
+                do {
+                    let clip = try await Self.render(utterance)
+                    guard let self, !Task.isCancelled else { return }
+                    self.rendering = nil
+                    // A velocidade já foi aplicada pelo sintetizador. O arquivo
+                    // devolvido ao fim é o mesmo WAV usado nesta reprodução.
+                    try self.player.prepare(clip.wav, speed: 1) { [weak self] success in
+                        self?.complete(success ? .success(clip.wav) : .failure(LocalSpeechError.interrupted))
+                    }
+                    self.follow(clip.words, onProgress)
+                    if !self.paused && !self.player.play() { throw LocalSpeechError.interrupted }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    self?.complete(.failure(error))
                 }
             }
-            self.synthesizer = synthesizer
-            self.delegate = delegate
-            synthesizer.delegate = delegate
-            synthesizer.speak(utterance)
         } catch {
-            onFinish(.failure(error))
+            complete(.failure(error))
+        }
+    }
+
+    private func follow(_ words: [LocalAudio.Word], _ onProgress: @escaping (NSRange) -> Void) {
+        tracking = Task { [weak self] in
+            var index = 0
+            while let self, !Task.isCancelled, index < words.count {
+                if !self.paused {
+                    let now = self.player.currentTime
+                    let first = index
+                    while index < words.count, words[index].start <= now { index += 1 }
+                    if index > first { onProgress(words[index - 1].range) }
+                }
+                try? await Task.sleep(for: .milliseconds(30))
+            }
         }
     }
 
     func pause() -> Bool {
-        synthesizer?.pauseSpeaking(at: .immediate) ?? false
+        guard completion != nil, !paused else { return false }
+        paused = true
+        player.pause()
+        return true
     }
 
     func resume() -> Bool {
-        synthesizer?.continueSpeaking() ?? false
+        guard completion != nil, paused else { return false }
+        paused = false
+        if rendering == nil && !player.play() {
+            complete(.failure(LocalSpeechError.interrupted))
+            return false
+        }
+        return true
     }
 
     func stop() {
-        delegate = nil
-        synthesizer?.delegate = nil
-        synthesizer?.stopSpeaking(at: .immediate)
-        synthesizer = nil
+        completion = nil
+        rendering?.cancel()
+        rendering = nil
+        tracking?.cancel()
+        tracking = nil
+        player.stop()
+        paused = false
+    }
+
+    private func complete(_ result: Result<Data, Error>) {
+        let callback = completion
+        stop()
+        callback?(result)
+    }
+
+    static func render(_ utterance: AVSpeechUtterance) async throws -> LocalAudio {
+        try Task.checkCancellation()
+        let synthesizer = AVSpeechSynthesizer()
+        let (stream, output) = AsyncThrowingStream<LocalAudio.Event, Error>.makeStream()
+        // O prazo limita a inatividade, não o tempo total de um texto longo.
+        func watchdog() -> Task<Void, Error> {
+            Task {
+                try await Task.sleep(for: .seconds(20))
+                output.finish(throwing: LocalSpeechError.interrupted)
+            }
+        }
+        var timeout = watchdog()
+        defer {
+            timeout.cancel()
+            output.finish()
+            synthesizer.stopSpeaking(at: .immediate)
+        }
+        let receive: @Sendable (AVAudioBuffer) -> Void = { buffer in
+            guard let pcm = buffer as? AVAudioPCMBuffer else {
+                output.finish(throwing: LocalSpeechError.format)
+                return
+            }
+            // O macOS indica fim com zero quadros ou um único quadro de silêncio.
+            if pcm.frameLength <= 1 {
+                output.yield(.end)
+                output.finish()
+                return
+            }
+            // O sistema pode reutilizar a memória assim que o callback retornar.
+            do { output.yield(.audio(try LocalAudio.Block(pcm))) }
+            catch { output.finish(throwing: error) }
+        }
+        let markers: @Sendable ([AVSpeechSynthesisMarker]) -> Void = { marks in
+            let words = marks.filter { $0.mark == .word }.map {
+                LocalAudio.Marker(offset: Int(clamping: $0.byteSampleOffset), range: $0.textRange)
+            }
+            if !words.isEmpty { output.yield(.markers(words)) }
+        }
+        var builder = LocalAudio.Builder()
+        synthesizer.write(utterance, toBufferCallback: receive, toMarkerCallback: markers)
+        for try await event in stream {
+            try Task.checkCancellation()
+            switch event {
+            case .audio(let block):
+                timeout.cancel()
+                timeout = watchdog()
+                try builder.append(block)
+            case .markers(let words):
+                builder.mark(words)
+            case .end:
+                return try builder.finish(text: utterance.speechString)
+            }
+        }
+        throw LocalSpeechError.interrupted
     }
 }
 
-private final class SpeechEvents: NSObject, AVSpeechSynthesizerDelegate {
-    enum Event { case progress(NSRange), finished, cancelled }
+struct LocalAudio {
+    static let maxBytes = 256 * 1024 * 1024
+    let wav: Data
+    let words: [Word]
 
-    private let receive: @MainActor @Sendable (SpeechEvents, Event) -> Void
-
-    init(receive: @escaping @MainActor @Sendable (SpeechEvents, Event) -> Void) {
-        self.receive = receive
+    struct Word {
+        let start: TimeInterval
+        let range: NSRange
     }
 
-    private func send(_ event: Event) {
-        DispatchQueue.main.async { self.receive(self, event) }
+    struct Marker {
+        let offset: Int
+        let range: NSRange
     }
 
-    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,
-                           willSpeakRangeOfSpeechString range: NSRange, utterance: AVSpeechUtterance) {
-        send(.progress(range))
+    enum Event { case audio(Block), markers([Marker]), end }
+
+    struct Block {
+        let samples: Data
+        let rate: Int
+        let frameSize: Int
+
+        init(_ pcm: AVAudioPCMBuffer) throws {
+            let count = Int(pcm.frameLength)
+            let channels = Int(pcm.format.channelCount)
+            guard let rate = Int(exactly: pcm.format.sampleRate), (8_000...192_000).contains(rate),
+                  count > 0, channels > 0 else { throw LocalSpeechError.format }
+            guard count <= maxBytes / 2 else { throw LocalSpeechError.tooLong }
+            self.rate = rate
+            frameSize = Int(pcm.format.streamDescription.pointee.mBytesPerFrame)
+            let step = pcm.stride
+            func convert(_ sample: (Int, Int) -> Float) -> Data {
+                var bytes = Data(count: count * 2)
+                bytes.withUnsafeMutableBytes { buffer in
+                    let output = buffer.bindMemory(to: Int16.self)
+                    for i in 0..<count {
+                        var total: Float = 0
+                        for ch in 0..<channels { total += sample(ch, i * step) }
+                        let scaled = min(32_767, max(-32_768, total / Float(channels)))
+                        output[i] = Int16(scaled.rounded()).littleEndian
+                    }
+                }
+                return bytes
+            }
+            if let data = pcm.floatChannelData {
+                samples = convert { data[$0][$1] * 32_768 }
+            } else if let data = pcm.int16ChannelData {
+                samples = convert { Float(data[$0][$1]) }
+            } else if let data = pcm.int32ChannelData {
+                samples = convert { Float(data[$0][$1]) / 65_536 }
+            } else {
+                throw LocalSpeechError.format
+            }
+        }
     }
 
-    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        send(.finished)
-    }
+    struct Builder {
+        private var samples = Data()
+        private var rate = 0
+        private var frameSize = 0
+        private var previousStart = 0
+        private var markersBeforeAudio = false
+        private var marks: [(base: Int, marker: Marker)] = []
 
-    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        send(.cancelled)
+        mutating func append(_ block: Block) throws {
+            guard rate == 0 || rate == block.rate else { throw LocalSpeechError.format }
+            guard samples.count <= maxBytes - block.samples.count else { throw LocalSpeechError.tooLong }
+            rate = block.rate
+            frameSize = block.frameSize
+            previousStart = samples.count / 2
+            samples.append(block.samples)
+        }
+
+        mutating func mark(_ words: [Marker]) {
+            if samples.isEmpty { markersBeforeAudio = true }
+            let base = markersBeforeAudio ? samples.count / 2 : previousStart
+            for word in words { marks.append((base, word)) }
+        }
+
+        func finish(text: String) throws -> LocalAudio {
+            guard !samples.isEmpty, frameSize > 0 else { throw LocalSpeechError.format }
+            let wav = try PCM.wav(samples, sampleRate: rate, maxBytes: maxBytes)
+            let totalFrames = samples.count / 2
+            let length = text.utf16.count
+            var words: [Word] = []
+            for (base, marker) in marks {
+                let range = marker.range
+                guard range.length > 0, range.location <= length - range.length else { continue }
+                let frame = base + marker.offset / frameSize
+                let start = Double(frame) / Double(rate)
+                guard frame < totalFrames && start > (words.last?.start ?? -1) else {
+                    words.removeAll()
+                    break
+                }
+                words.append(Word(start: start, range: range))
+            }
+            // Nem todas as vozes fornecem marcadores de palavra.
+            if words.isEmpty {
+                let duration = Double(totalFrames) / Double(rate)
+                (text as NSString).enumerateSubstrings(in: NSRange(location: 0, length: length),
+                                                       options: [.byWords, .substringNotRequired]) { _, range, _, _ in
+                    let start = Double(range.location) * duration / Double(length)
+                    words.append(Word(start: start, range: range))
+                }
+            }
+            return LocalAudio(wav: wav, words: words)
+        }
     }
 }
