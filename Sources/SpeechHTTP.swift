@@ -3,6 +3,13 @@ import Foundation
 /// Apenas erros locais, com texto controlado pelo app, chegam à interface.
 protocol SpeechFailure: LocalizedError {}
 
+enum SpeechCredentials {
+    static func token(_ key: String) -> String? {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && trimmed.utf8.allSatisfy { (33...126).contains($0) } ? trimmed : nil
+    }
+}
+
 enum SpeechHTTP {
     typealias Transport = @Sendable (URLRequest) async throws -> (Data, URLResponse)
 

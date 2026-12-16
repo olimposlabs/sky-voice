@@ -13,6 +13,10 @@ private final class Card: NSView {
     }
 }
 
+private final class Page: NSView {
+    override var isFlipped: Bool { true }
+}
+
 @MainActor
 final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
     override var isFlipped: Bool { true }
@@ -46,6 +50,13 @@ final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
     private let subtitle = NSTextField(labelWithString: "")
     private let source = NSSegmentedControl(labels: ["Neste Mac", "API da OpenAI", "ElevenLabs"],
                                             trackingMode: .selectOne, target: nil, action: nil)
+    private let tabs = NSSegmentedControl(labels: ["Leitura", "Configuração"],
+                                          trackingMode: .selectOne, target: nil, action: nil)
+    private let readingPage = Page()
+    private let settingsPage = Page()
+    private let settingsCard = Card()
+    private let settingsTitle = NSTextField(labelWithString: "")
+    private let settingsNote = NSTextField(wrappingLabelWithString: "")
     private let notice = Card()
     private let warningIcon = NSImageView()
     private let warning = NSTextField(wrappingLabelWithString: "")
@@ -83,10 +94,13 @@ final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
         self.reader = reader
         self.voices = voices
         super.init(frame: frame)
-        [logo, heading, subtitle, source, notice, paper, voiceLabel, voiceMenu, voiceIDLabel, voiceID, modelLabel, modelMenu,
+        [logo, heading, subtitle, source, tabs, readingPage, settingsPage].forEach(addSubview)
+        [notice, paper, voiceLabel, voiceMenu, voiceIDLabel, voiceID, modelLabel, modelMenu,
          speedLabel, speedValue, speed, bottomLine, statusIcon, status, stopButton,
-         pauseButton, readButton, location, revealButton].forEach(addSubview)
-        [warningIcon, warning, keyField, forgetButton].forEach(notice.addSubview)
+         pauseButton, readButton, location, revealButton].forEach(readingPage.addSubview)
+        [warningIcon, warning].forEach(notice.addSubview)
+        settingsPage.addSubview(settingsCard)
+        [settingsTitle, settingsNote, keyField, forgetButton].forEach(settingsCard.addSubview)
         [editorLabel, counter, pasteButton, clearButton, divider, hint, scroll].forEach(paper.addSubview)
 
         logo.image = symbol("waveform.circle.fill")
@@ -103,11 +117,20 @@ final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
         source.setToolTip("Vozes em português instaladas neste Mac", forSegment: 0)
         source.setToolTip("Vozes geradas por IA com sua chave da OpenAI", forSegment: 1)
         source.setToolTip("Vozes geradas por IA com sua chave da ElevenLabs", forSegment: 2)
+        tabs.selectedSegment = 0
+        tabs.controlSize = .large
+        tabs.target = self
+        tabs.action = #selector(switchTab)
+        tabs.setAccessibilityLabel("Abas do Sky Voice")
+        settingsPage.isHidden = true
 
         notice.warning = true
         warningIcon.image = symbol("exclamationmark.triangle.fill")
         warningIcon.contentTintColor = .systemOrange
         warning.font = .systemFont(ofSize: 13, weight: .medium)
+        settingsTitle.font = .systemFont(ofSize: 16, weight: .semibold)
+        settingsNote.font = .systemFont(ofSize: 13)
+        settingsNote.textColor = .secondaryLabelColor
         keyField.cell?.allowsUndo = false
         keyField.toolTip = "A chave é apagada ao trocar de modo ou encerrar a sessão."
         keyField.controlSize = .large
@@ -136,7 +159,7 @@ final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
         modelMenu.target = self
         modelMenu.action = #selector(modelChanged)
         voiceID.controlSize = .large
-        voiceID.placeholderString = "Cole somente o ID da voz. Use o campo protegido para a chave."
+        voiceID.placeholderString = "Cole somente o ID da voz. A chave fica na aba Configuração."
         voiceID.setAccessibilityLabel("ID da voz da ElevenLabs")
         voiceID.cell?.allowsUndo = false
         voiceID.delegate = self
@@ -223,7 +246,7 @@ final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
 
     override func layout() {
         super.layout()
-        let w = bounds.width, h = bounds.height - 36
+        let w = bounds.width
         let margin: CGFloat = 26
         let width = w - margin * 2
         let right = w - margin
@@ -231,15 +254,24 @@ final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
         heading.frame = NSRect(x: margin + 52, y: 35, width: width - 435, height: 29)
         subtitle.frame = NSRect(x: margin + 53, y: 66, width: width - 435, height: 19)
         source.frame = NSRect(x: right - 365, y: 43, width: 366, height: 36)
+        tabs.frame = NSRect(x: margin - 2, y: 94, width: 235, height: 34)
+        let page = NSRect(x: 0, y: 141, width: w, height: bounds.height - 141)
+        settingsPage.frame = page
+        readingPage.frame = page
+        let h = page.height - 36
 
-        let extra: CGFloat = mode == .openAI ? 24 : 0
-        notice.frame = NSRect(x: margin, y: 102, width: width, height: 98 + extra)
+        settingsCard.frame = NSRect(x: margin, y: 0, width: width, height: online ? 142 : 96)
+        settingsTitle.frame = NSRect(x: 18, y: 15, width: width - 36, height: 23)
+        settingsNote.frame = NSRect(x: 18, y: 44, width: width - 36, height: 40)
+        keyField.frame = NSRect(x: 18, y: 91, width: width - 180, height: 33)
+        forgetButton.frame = NSRect(x: width - 154, y: 92, width: 137, height: 31)
+
+        let warningHeight: CGFloat = mode == .openAI ? 74 : 62
+        notice.frame = NSRect(x: margin, y: 0, width: width, height: warningHeight)
         warningIcon.frame = NSRect(x: 14, y: 11, width: 21, height: 21)
-        warning.frame = NSRect(x: 43, y: 11, width: width - 57, height: 38 + extra)
-        keyField.frame = NSRect(x: 15, y: 51 + extra, width: width - 174, height: 33)
-        forgetButton.frame = NSRect(x: width - 154, y: 52 + extra, width: 142, height: 31)
+        warning.frame = NSRect(x: 43, y: 11, width: width - 57, height: warningHeight - 18)
 
-        let top: CGFloat = online ? 214 + extra : 102
+        let top: CGFloat = online ? warningHeight + 14 : 0
         let controlsBottom = h - (customVoice ? 44 : 0)
         let paperHeight = controlsBottom - top - 182
         paper.frame = NSRect(x: margin, y: top, width: width, height: paperHeight)
@@ -281,6 +313,22 @@ final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
         revealButton.frame = NSRect(x: right - 172, y: h - 6, width: 175, height: 30)
     }
 
+    @objc private func switchTab() {
+        let reading = tabs.selectedSegment == 0
+        if reading && keyField.currentEditor() != nil { window?.makeFirstResponder(tabs) }
+        readingPage.isHidden = !reading
+        settingsPage.isHidden = reading
+        if reading { window?.makeFirstResponder(editor) }
+        else if online && reader.state == .idle { window?.makeFirstResponder(keyField) }
+        else { window?.makeFirstResponder(tabs) }
+        refresh()
+    }
+
+    func showSettings() {
+        tabs.selectedSegment = 1
+        switchTab()
+    }
+
     @objc private func switchMode() {
         guard reader.state == .idle, let next = Mode(rawValue: source.selectedSegment) else { return }
         if mode != next {
@@ -295,6 +343,8 @@ final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
         switch mode {
         case .local:
             subtitle.stringValue = "Seu texto fica neste Mac"
+            settingsTitle.stringValue = "Vozes locais"
+            settingsNote.stringValue = "A leitura neste Mac usa as vozes instaladas. Selecione a OpenAI ou a ElevenLabs para configurar a chave da sessão."
             readButton.title = "Ler"
             readButton.toolTip = "Ler neste Mac (⌘↩)"
             if voices.isEmpty {
@@ -329,6 +379,8 @@ final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
         readButton.title = action
         readButton.toolTip = "Enviar o texto à \(provider) para gerar a voz"
         warning.stringValue = "Ao clicar em “\(action)”, o texto será enviado à \(provider) e \(cost). A chave fica só na memória desta sessão."
+        settingsTitle.stringValue = "Chave da API da \(provider)"
+        settingsNote.stringValue = "A chave fica na memória até você apagá-la, trocar de provedor ou encerrar o Sky Voice. Volte à aba Leitura para iniciar."
         keyField.placeholderString = "Chave da API da \(provider)"
         keyField.setAccessibilityLabel("Chave da API da \(provider), apenas na memória desta sessão")
     }
@@ -382,6 +434,7 @@ final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
     }
 
     @objc private func forgetKey() {
+        guard online, reader.state == .idle else { return }
         clearKeyField()
         reader.clearMessage()
         refresh()
@@ -432,13 +485,15 @@ final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
         voiceID.isHidden = !customVoice
         voiceIDLabel.isHidden = !customVoice
         voiceID.isEnabled = idle
-        keyField.isEnabled = idle
+        keyField.isHidden = !online
+        keyField.isEnabled = idle && online
+        forgetButton.isHidden = !online
         forgetButton.isEnabled = idle && online && (!enteredKey.isEmpty || idProblem == .unsafeVoiceID)
         speed.isEnabled = idle
         speedValue.isEnabled = idle
         clearButton.isEnabled = idle && !editor.string.isEmpty
         pasteButton.isEnabled = idle
-        readButton.isEnabled = idle && hasText && !missingVoice && idProblem == nil && !missingKey
+        readButton.isEnabled = !readingPage.isHidden && idle && hasText && !missingVoice && idProblem == nil && !missingKey
         stopButton.isEnabled = !idle && reader.state != .saving
         pauseButton.isEnabled = stopButton.isEnabled
         let file = reader.savedFile
@@ -455,7 +510,7 @@ final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
             else if idProblem == .unsafeVoiceID { message = ElevenLabsSpeech.Failure.unsafeVoiceID.localizedDescription }
             else if idProblem != nil { message = "Informe um ID de voz válido da ElevenLabs." }
             else if !hasText { message = "Cole um texto para começar" }
-            else if missingKey { message = "Informe sua chave da API" }
+            else if missingKey { message = "Informe a chave na aba Configuração." }
             else { message = "Pronto para ler" }
         }
         status.stringValue = message
@@ -500,15 +555,16 @@ final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
         window?.makeFirstResponder(editor)
         // Confira o valor final também se o clique preceder a notificação de edição.
         guard voiceIDProblem == nil else { refresh(); return }
+        let key = enteredKey
         editor.setSelectedRange(NSRange(location: 0, length: 0))
         switch mode {
         case .openAI:
             reader.readOpenAI(editor.string, voice: OpenAISpeech.voices[openAIIndex],
-                              speed: speed.doubleValue, key: keyField.stringValue)
+                              speed: speed.doubleValue, key: key)
         case .elevenLabs:
             let model = ElevenLabsSpeech.Model.allCases[modelMenu.indexOfSelectedItem]
             reader.readElevenLabs(editor.string, voiceID: elevenVoiceID, model: model,
-                                  speed: speed.doubleValue, key: keyField.stringValue)
+                                  speed: speed.doubleValue, key: key)
         case .local:
             reader.readLocal(editor.string, voiceID: voices[localIndex].id, speed: speed.doubleValue)
         }

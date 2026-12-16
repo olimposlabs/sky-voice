@@ -39,7 +39,6 @@ final class Reader {
     private let archive: AudioArchive
     private var parts: [Data] = []
     private var bufferedBytes = 0
-    private static let bufferLimit = 256 * 1024 * 1024
     private var online: OnlineReading?
     private var request: Task<Void, Never>?
     private var generation = UUID()
@@ -130,10 +129,10 @@ final class Reader {
                     guard success else { return self.audioError() }
                     // Apenas após o término efetivo do som, nunca ao receber a resposta.
                     self.bufferedBytes += data.count
-                    if self.bufferedBytes <= Self.bufferLimit { self.parts.append(data) }
+                    if self.bufferedBytes <= Recording.maxBufferedBytes { self.parts.append(data) }
                     else { self.parts.removeAll() }
                     if index + 1 == count {
-                        guard self.bufferedBytes <= Self.bufferLimit, self.parts.count == count else {
+                        guard self.bufferedBytes <= Recording.maxBufferedBytes, self.parts.count == count else {
                             return self.finish("Áudio não salvo. Leitura maior que 256 MiB.", failed: true)
                         }
                         self.save(Recording(source: source, parts: self.parts))

@@ -68,10 +68,7 @@ final class ElevenLabsSpeech: Sendable {
 
     func synthesize(text: String, voiceID: String, model: Model, speed: Double, key: String) async throws -> Data {
         try Task.checkCancellation()
-        let token = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !token.isEmpty, token.utf8.allSatisfy({ (33...126).contains($0) }) else {
-            throw Failure.invalidKey
-        }
+        guard let token = SpeechCredentials.token(key) else { throw Failure.invalidKey }
         if let issue = Self.voiceIDProblem(voiceID, key: token) { throw issue }
         let voiceID = voiceID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,

@@ -8,7 +8,7 @@ struct LocalVoice {
     let title: String
 }
 
-private enum LocalSpeechError: LocalizedError {
+private enum LocalSpeechError: SpeechFailure {
     case missingVoice, emptyText, interrupted, format, tooLong
 
     var errorDescription: String? {
@@ -221,7 +221,7 @@ final class LocalSpeech {
 }
 
 struct LocalAudio {
-    static let maxBytes = 256 * 1024 * 1024
+    static let maxBytes = Recording.maxBufferedBytes
     let wav: Data
     let words: [Word]
 

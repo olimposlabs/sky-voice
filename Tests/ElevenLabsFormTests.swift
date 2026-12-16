@@ -59,34 +59,71 @@ func runElevenLabsFormTests() async throws {
         field.stringValue = value
         form.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
     }
-    guard let modes = form.subviews.compactMap({ $0 as? NSSegmentedControl }).first
-    else { throw FormError("Seletor de modo ausente.") }
-    modes.selectedSegment = 2
-    try action(modes)
-    guard let voices = form.subviews.compactMap({ $0 as? NSPopUpButton }).first(where: {
+    func descendants(_ view: NSView) -> [NSView] { view.subviews + view.subviews.flatMap(descendants) }
+    let controls = descendants(form)
+    func visibleLabel(_ includes: String) -> Bool {
+        controls.compactMap { $0 as? NSTextField }.contains {
+            !$0.isEditable && !$0.isHiddenOrHasHiddenAncestor && $0.stringValue.contains(includes)
+        }
+    }
+    func choose(_ control: NSSegmentedControl, _ segment: Int) throws {
+        control.selectedSegment = segment
+        try action(control)
+    }
+
+    let segments = controls.compactMap { $0 as? NSSegmentedControl }
+    guard let modes = segments.first(where: { $0.label(forSegment: 0) == "Neste Mac" }),
+          let tabs = segments.first(where: { $0.label(forSegment: 1) == "Configuração" }),
+          let key = controls.compactMap({ $0 as? NSSecureTextField }).first,
+          let erase = controls.compactMap({ $0 as? NSButton }).first(where: { $0.title == "Apagar chave" })
+    else { throw FormError("Abas ou controles da chave ausentes.") }
+    form.showSettings()
+    guard key.isHiddenOrHasHiddenAncestor, visibleLabel("Vozes locais") else {
+        throw FormError("O modo local exibiu um campo de chave.")
+    }
+
+    form.editor.string = "Uma frase de teste."
+    form.textDidChange(Notification(name: NSText.didChangeNotification, object: form.editor))
+    try choose(modes, 1)
+    guard !key.isHiddenOrHasHiddenAncestor, key.stringValue.isEmpty else {
+        throw FormError("A Configuração da OpenAI não exibiu o campo vazio.")
+    }
+    enter("MARCADOR_OPENAI_INVALIDO", into: key)
+    try choose(tabs, 0)
+    guard key.isHiddenOrHasHiddenAncestor, visibleLabel("enviado à OpenAI"), visibleLabel("gerar custos"),
+          controls.compactMap({ $0 as? NSButton }).contains(where: { $0.title == "Ler com OpenAI" && $0.isEnabled })
+    else { throw FormError("A leitura da OpenAI perdeu a chave da sessão ou o aviso.") }
+
+    try choose(modes, 2)
+    guard key.isHiddenOrHasHiddenAncestor, key.stringValue.isEmpty,
+          visibleLabel("enviado à ElevenLabs"), visibleLabel("consumirá créditos")
+    else { throw FormError("A ElevenLabs herdou a chave da OpenAI ou perdeu o aviso.") }
+    guard let voices = controls.compactMap({ $0 as? NSPopUpButton }).first(where: {
         $0.itemTitles.contains("Outra voz por ID…")
     }) else { throw FormError("Seletor de voz ausente.") }
     voices.selectItem(withTitle: "Outra voz por ID…")
     try action(voices)
-    let controls = form.subviews + form.subviews.flatMap { $0.subviews }
-    guard let key = controls.compactMap({ $0 as? NSSecureTextField }).first,
-          let id = form.subviews.compactMap({ $0 as? NSTextField }).first(where: { $0.isEditable && !$0.isHidden }),
-          let read = controls.compactMap({ $0 as? NSButton }).first(where: { $0.title == "Ler com ElevenLabs" }),
-          let erase = controls.compactMap({ $0 as? NSButton }).first(where: { $0.title == "Apagar chave" })
+    guard let id = controls.compactMap({ $0 as? NSTextField }).first(where: {
+        $0.isEditable && !$0.isHiddenOrHasHiddenAncestor
+    }), let read = controls.compactMap({ $0 as? NSButton }).first(where: { $0.title == "Ler com ElevenLabs" })
     else { throw FormError("Campos da ElevenLabs ausentes.") }
 
     let marker = "MARCADOR_INVALIDO"
     let suspect = "sk_" + String(repeating: "0", count: 48)
     let validID = "JBFqnCBsd6RMkjVDRZzb"
-    form.editor.string = "Uma frase de teste."
-    form.textDidChange(Notification(name: NSText.didChangeNotification, object: form.editor))
+    try choose(tabs, 1)
     enter(marker, into: key)
+    guard !key.isHiddenOrHasHiddenAncestor, !read.isEnabled else { throw FormError("Leitura habilitada na Configuração.") }
+    try action(read)
+    guard reader.state == .idle, await transport.requests == 0 else {
+        throw FormError("Configurar uma chave iniciou a leitura.")
+    }
+    try choose(tabs, 0)
+    guard key.isHiddenOrHasHiddenAncestor else { throw FormError("A chave apareceu na aba Leitura.") }
     for value in [suspect, "  " + suspect.uppercased() + "  ", marker] {
         enter(value, into: id)
-        let warned = form.subviews.compactMap { $0 as? NSTextField }.contains {
-            !$0.isHidden && $0.stringValue.contains("parece uma chave") && !$0.stringValue.contains(value)
-        }
-        guard !read.isEnabled, warned else { throw FormError("O formulário não bloqueou o ID suspeito.") }
+        guard !read.isEnabled, visibleLabel("parece uma chave"), !visibleLabel(value)
+        else { throw FormError("O formulário não bloqueou o ID suspeito.") }
         try action(read) // Força o seletor mesmo com o botão desabilitado.
         guard reader.state == .idle else { throw FormError("Uma leitura indevida foi iniciada.") }
     }
@@ -97,8 +134,10 @@ func runElevenLabsFormTests() async throws {
     id.stringValue = suspect
     try action(read)
     guard reader.state == .idle, !read.isEnabled else { throw FormError("Valor final não validado.") }
+    try choose(tabs, 1)
     try action(erase)
     guard key.stringValue.isEmpty, id.stringValue.isEmpty else { throw FormError("Limpeza incompleta.") }
+    try choose(tabs, 0)
 
     // Chamada direta pelo controlador, contornando a validação da vista.
     reader.readElevenLabs(form.editor.string, voiceID: suspect, model: .multilingual, speed: 1, key: marker)
@@ -110,9 +149,13 @@ func runElevenLabsFormTests() async throws {
     print("ID suspeito bloqueado no formulário e no cliente. Zero requisições, reproduções ou arquivos.")
 
     enter(validID, into: id)
+    try choose(tabs, 1)
     enter(validID, into: key) // Mudar só a chave também deve revalidar o ID.
+    try choose(tabs, 0)
     guard !read.isEnabled else { throw FormError("ID igual à chave aceito.") }
+    try choose(tabs, 1)
     enter(marker, into: key)
+    try choose(tabs, 0)
     guard read.isEnabled else { throw FormError("Botão não reabilitado após correção.") }
     try action(read)
     for _ in 0..<200 where reader.state == .loading { try await Task.sleep(for: .milliseconds(5)) }
@@ -124,5 +167,9 @@ func runElevenLabsFormTests() async throws {
           controls.compactMap({ $0 as? NSButton }).contains(where: { $0.title == "Mostrar no Finder" && !$0.isHidden }),
           controls.compactMap({ $0 as? NSTextField }).contains(where: { $0.stringValue.contains(file.lastPathComponent) })
     else { throw FormError("Destino do WAV não apareceu no formulário.") }
+    try choose(tabs, 1)
+    form.closeSession()
+    guard key.stringValue.isEmpty else { throw FormError("A sessão encerrada manteve a chave.") }
+    print("Configuração e avisos nos três modos, retenção entre abas, remoção e isolamento de chaves OK.")
     print("ID válido aceito. Uma requisição e uma reprodução simuladas, um WAV de teste.")
 }

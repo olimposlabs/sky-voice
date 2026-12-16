@@ -23,10 +23,7 @@ final class OpenAISpeech: Sendable {
 
     func synthesize(text: String, voice: String, key: String) async throws -> Data {
         try Task.checkCancellation()
-        let token = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !token.isEmpty, token.utf8.allSatisfy({ (33...126).contains($0) }) else {
-            throw Failure.invalidKey
-        }
+        guard let token = SpeechCredentials.token(key) else { throw Failure.invalidKey }
         guard Self.voices.contains(voice), text.utf8.count <= Self.byteLimit,
               text.contains(where: { !$0.isWhitespace }) else { throw Failure.invalidInput }
 

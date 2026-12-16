@@ -45,7 +45,7 @@ private final class MockPlayer: AudioPlaying {
     func stop() { playing = false; completion = nil }
 }
 
-private actor MockRequests {
+actor MockRequests {
     static let marker = "MARCADOR_INVALIDO"
     private(set) var inputs: [String] = []
     private var nextTranscript: String?

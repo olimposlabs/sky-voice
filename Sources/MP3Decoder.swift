@@ -18,6 +18,14 @@ enum MP3Decoder {
     }
 
     static func decode(_ mp3: Data) throws -> Data {
+        try withValidatedFile(mp3, decodeFile)
+    }
+
+    static func validate(_ mp3: Data) throws {
+        try withValidatedFile(mp3) { _ in }
+    }
+
+    private static func withValidatedFile<T>(_ mp3: Data, _ use: (AudioFileID) throws -> T) throws -> T {
         try Task.checkCancellation()
         guard !mp3.isEmpty else { throw Failure.invalidAudio }
         let source = Unmanaged.passRetained(mp3 as NSData)
@@ -49,7 +57,10 @@ enum MP3Decoder {
               input.mFormatID == kAudioFormatMPEGLayer3, input.mSampleRate == 44_100,
               (1...2).contains(input.mChannelsPerFrame) else { throw Failure.invalidAudio }
         try validatePackets(file)
+        return try use(file)
+    }
 
+    private static func decodeFile(_ file: AudioFileID) throws -> Data {
         // A função Wrap mantém o arquivo sob responsabilidade do chamador.
         var stream: ExtAudioFileRef?
         guard ExtAudioFileWrapAudioFileID(file, false, &stream) == noErr, let stream

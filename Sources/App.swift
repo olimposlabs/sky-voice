@@ -81,6 +81,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         let app = menu(appName)
         app.addItem(withTitle: "Sobre o " + appName, action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(withTitle: "Configuração…", action: #selector(showSettings), keyEquivalent: ",").target = self
         app.addItem(.separator())
         app.addItem(withTitle: "Ocultar " + appName, action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(withTitle: "Encerrar " + appName, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -106,11 +107,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         NSApp.mainMenu = bar
     }
 
+    @objc private func showSettings() { content?.showSettings() }
     @objc private func readLocal() { content?.startLocal() }
     @objc private func togglePause() { content?.togglePause() }
     @objc private func stop() { content?.stop() }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(showSettings) { return content != nil }
         if menuItem.action == #selector(readLocal) { return content?.canReadLocal == true }
         return content?.canStop == true
     }

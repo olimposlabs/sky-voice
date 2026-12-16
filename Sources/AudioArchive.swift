@@ -4,6 +4,7 @@ import Foundation
 // A gravação recebe apenas som. Nenhuma chave, texto, transcrição ou opção de voz.
 struct Recording: Sendable {
     enum Source: Sendable { case local, openAI, elevenLabs }
+    static let maxBufferedBytes = 256 * 1024 * 1024
     let source: Source
     let parts: [Data]
 }
@@ -28,7 +29,7 @@ struct AudioArchive: Sendable {
         var errorDescription: String? {
             switch self {
             case .invalidAudio: return "Não foi possível montar o áudio completo."
-            case .permission: return "Verifique a permissão de gravação em Documentos."
+            case .permission: return "Verifique a permissão de gravação na pasta de destino."
             case .noSpace: return "Libere espaço em disco para gravar o áudio."
             case .write: return "Confira a pasta de destino e a permissão de gravação."
             case .collision: return "Não foi possível reservar um nome de arquivo livre."

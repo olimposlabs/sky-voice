@@ -20,6 +20,8 @@ enum TestMain {
             try await runReaderTests()
             print("Controles, interrupções e sequência de trechos OK")
             try await runElevenLabsFormTests()
+            try await runCLITests()
+            print("CLI, saídas JSON, avisos, três modos e falhas simuladas OK")
             if !CommandLine.arguments.contains("--mocks") {
                 try await runLocalSpeechTests()
             }
