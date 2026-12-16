@@ -74,6 +74,7 @@ final class ElevenLabsSpeech: Sendable {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               text.utf8.count <= SpeechChunks.byteLimit, Self.speedRange.contains(speed)
         else { throw Failure.invalidInput }
+        if let problem = SpeechText.problem(in: text, key: token) { throw problem }
 
         let url = URL(string: "https://api.elevenlabs.io/v1/text-to-speech/\(voiceID)?output_format=mp3_44100_128")!
         var request = SpeechHTTP.post(url)
@@ -84,8 +85,11 @@ final class ElevenLabsSpeech: Sendable {
             text: text, model_id: model.rawValue, language_code: model == .flash ? "pt" : nil,
             voice_settings: .init(speed: speed)
         ))
-        return try await SpeechHTTP.mp3(request, transport: transport, connection: Failure.connection,
-                                        invalidAudio: .invalidAudio, httpError: Self.httpError)
+        let data = try await SpeechHTTP.mp3(request, transport: transport, connection: Failure.connection,
+                                            invalidAudio: .invalidAudio, httpError: Self.httpError)
+        do { try MP3Decoder.validate(data) }
+        catch is MP3Decoder.Failure { throw Failure.invalidAudio }
+        return data
     }
 
     // A API também pode indicar falta de créditos com HTTP 401. Lemos só o código.

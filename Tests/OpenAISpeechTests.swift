@@ -129,6 +129,10 @@ func runOpenAISpeechTests() async throws {
     try await F.expect(.invalidInput) { try await F.synthesize(blocked, text: "\t") }
     try await F.expect(.invalidInput) { try await F.synthesize(blocked, text: String(repeating: "á", count: 361)) }
     try await F.expect(.invalidInput) { try await F.synthesize(blocked, voice: "nova") }
+    do {
+        _ = try await F.synthesize(blocked, text: "Exemplo \(F.marker).")
+        preconditionFailure("O texto incluiu a chave.")
+    } catch SpeechText.Failure.containsKey {}
 
     func reject(_ events: [F.JSON], _ failure: OpenAISpeech.Failure, malformed: Bool = false) async throws {
         let socket = try ScriptedSocket(events, malformed: malformed)
@@ -137,6 +141,10 @@ func runOpenAISpeechTests() async throws {
         precondition(socket.isClosed)
     }
     let full = valid + [F.done, F.transcript()]
+    let oversizedEvent = ["type": "rate_limits.updated", "fixture": String(repeating: "a", count: OpenAISpeech.maxEventBytes)]
+    try await reject(start + [oversizedEvent], .invalidResponse)
+    let longTranscript = String(repeating: " ", count: OpenAISpeech.maxTranscriptBytes) + F.text
+    try await reject(valid + [F.done, F.transcript(longTranscript), F.final()], .mismatch)
     for status in ["incomplete", "cancelled", "failed"] {
         try await reject(full + [F.final(status)], .incomplete)
     }

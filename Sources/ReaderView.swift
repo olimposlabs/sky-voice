@@ -342,7 +342,7 @@ final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
         voiceMenu.removeAllItems()
         switch mode {
         case .local:
-            subtitle.stringValue = "Seu texto fica neste Mac"
+            subtitle.stringValue = "Síntese local · WAV em Documentos"
             settingsTitle.stringValue = "Vozes locais"
             settingsNote.stringValue = "A leitura neste Mac usa as vozes instaladas. Selecione a OpenAI ou a ElevenLabs para configurar a chave da sessão."
             readButton.title = "Ler"
@@ -499,7 +499,7 @@ final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
         let file = reader.savedFile
         let path = ((file ?? reader.destination).path as NSString).abbreviatingWithTildeInPath
         location.stringValue = file == nil ? "Salvamento automático em " + path : "Salvo em " + path
-        location.toolTip = location.stringValue
+        location.toolTip = location.stringValue + "\nO WAV contém a fala. Documentos pode entrar em sincronizações e backups."
         revealButton.isHidden = file == nil
         let paused = reader.state == .paused
         pauseButton.title = paused ? "Retomar" : "Pausar"

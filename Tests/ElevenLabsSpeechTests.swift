@@ -4,7 +4,7 @@ import Foundation
 private enum ElevenMock {
     static let marker = "MARCADOR_INVALIDO"
     static let text = "Olá! Esta é uma demonstração de leitura em português."
-    static let bytes = Data([0x49, 0x44, 0x33])
+    static let bytes = syntheticMP3()
     static let voice = "EXAVITQu4vr4xnSDxMaL"
 
     static func response(
@@ -141,6 +141,20 @@ func runElevenLabsSpeechTests() async throws {
     }
     let empty = ElevenLabsSpeech { Mock.response($0, body: Data()) }
     try await Mock.expect(.invalidAudio) { try await Mock.read(empty) }
+    let truncated = ElevenLabsSpeech { Mock.response($0, body: Mock.bytes.dropLast(1)) }
+    try await Mock.expect(.invalidAudio) { try await Mock.read(truncated) }
+    let oversized = ElevenLabsSpeech { Mock.response($0, body: Data(count: SpeechHTTP.maxAudioBytes + 1)) }
+    try await Mock.expect(.invalidAudio) { try await Mock.read(oversized) }
+    let changedEndpoint = ElevenLabsSpeech { _ in
+        let response = HTTPURLResponse(url: URL(string: "https://example.invalid/")!, statusCode: 200,
+                                       httpVersion: nil, headerFields: ["Content-Type": "audio/mpeg"])!
+        return (Mock.bytes, response)
+    }
+    try await Mock.expect(.connection) { try await Mock.read(changedEndpoint) }
+    do {
+        _ = try await Mock.read(blocked, input: "Exemplo \(Mock.marker).")
+        preconditionFailure("O texto incluiu a chave.")
+    } catch SpeechText.Failure.containsKey {}
     let offline = ElevenLabsSpeech { _ in
         throw URLError(.notConnectedToInternet, userInfo: [NSLocalizedDescriptionKey: Mock.marker + Mock.text])
     }
@@ -157,5 +171,45 @@ func runElevenLabsSpeechTests() async throws {
             _ = try await operation.value
             preconditionFailure("Cancelamento ignorado.")
         } catch is CancellationError {}
+    }
+}
+
+private struct TestBody: AsyncSequence, AsyncIteratorProtocol {
+    var remaining: Int
+
+    func makeAsyncIterator() -> Self { self }
+
+    mutating func next() async -> UInt8? {
+        guard remaining > 0 else { return nil }
+        remaining -= 1
+        return UInt8(ascii: "a")
+    }
+}
+
+func runSpeechHTTPBodyTests() async throws {
+    func response(_ status: Int, type: String = "audio/mpeg") -> HTTPURLResponse {
+        let url = URL(string: "https://example.invalid/")!
+        return HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": type])!
+    }
+
+    let accepted = try await SpeechHTTP.collectBody(TestBody(remaining: 4), response: response(200))
+    precondition(accepted == Data("aaaa".utf8))
+    let error = try await SpeechHTTP.collectBody(TestBody(remaining: SpeechHTTP.maxErrorBytes + 1),
+                                                 response: response(429))
+    precondition(error.isEmpty)
+    let wrongType = try await SpeechHTTP.collectBody(TestBody(remaining: 10),
+                                                     response: response(200, type: "text/plain"))
+    precondition(wrongType.isEmpty)
+
+    let cases: [(Int?, Int)] = [(SpeechHTTP.maxAudioBytes + 1, 0), (nil, SpeechHTTP.maxAudioBytes + 1)]
+    for (length, count) in cases {
+        let large = ElevenLabsSpeech { request in
+            var headers = ["Content-Type": "audio/mpeg"]
+            if let length { headers["Content-Length"] = String(length) }
+            let reply = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!
+            let body = try await SpeechHTTP.collectBody(TestBody(remaining: count), response: reply)
+            return (body, reply)
+        }
+        try await ElevenMock.expect(.invalidAudio) { try await ElevenMock.read(large) }
     }
 }

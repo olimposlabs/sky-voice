@@ -65,6 +65,7 @@ final class Reader {
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let id = generation
         savedFile = nil
+        if rejectUnsafeText(text) { return }
         update(.playing)
         local.speak(text: text, voiceID: voiceID, speed: speed) { [weak self] range in
             guard let self, self.generation == id else { return }
@@ -80,23 +81,24 @@ final class Reader {
 
     func readOpenAI(_ text: String, voice: String, speed: Double, key: String) {
         guard (0.5...2.0).contains(speed) else { return }
-        readOnline(text, source: .openAI, limit: OpenAISpeech.byteLimit, playbackSpeed: speed) { [service] chunk in
+        readOnline(text, key: key, source: .openAI, limit: OpenAISpeech.byteLimit, playbackSpeed: speed) { [service] chunk in
             try await service.synthesize(text: chunk, voice: voice, key: key)
         }
     }
 
     func readElevenLabs(_ text: String, voiceID: String, model: ElevenLabsSpeech.Model,
                         speed: Double, key: String) {
-        readOnline(text, source: .elevenLabs, limit: SpeechChunks.byteLimit, playbackSpeed: 1) { [elevenLabs] chunk in
+        readOnline(text, key: key, source: .elevenLabs, limit: SpeechChunks.byteLimit, playbackSpeed: 1) { [elevenLabs] chunk in
             try await elevenLabs.synthesize(text: chunk, voiceID: voiceID, model: model, speed: speed, key: key)
         }
     }
 
     // O provedor e as opções ficam definidos no clique, para todos os trechos desta leitura.
-    private func readOnline(_ text: String, source: Recording.Source, limit: Int, playbackSpeed: Double,
+    private func readOnline(_ text: String, key: String, source: Recording.Source, limit: Int, playbackSpeed: Double,
                             synthesize: @escaping @Sendable (String) async throws -> Data) {
         guard state == .idle else { return }
         savedFile = nil
+        if rejectUnsafeText(text, key: key) { return }
         do {
             let ranges = try SpeechChunks.split(text, limit: limit)
             guard !ranges.isEmpty else { return }
@@ -106,6 +108,12 @@ final class Reader {
         } catch {
             finish(error.localizedDescription, failed: true)
         }
+    }
+
+    private func rejectUnsafeText(_ text: String, key: String? = nil) -> Bool {
+        guard let problem = SpeechText.problem(in: text, key: key) else { return false }
+        finish(problem.localizedDescription, failed: true)
+        return true
     }
 
     // Um único pedido por vez. Só enviamos o trecho seguinte depois de ouvir o anterior.
@@ -124,17 +132,16 @@ final class Reader {
                 let data = try await job.synthesize(job.text.substring(with: range))
                 guard let self, self.generation == id else { return }
                 self.request = nil
+                guard data.count <= Recording.maxBufferedBytes - self.bufferedBytes else {
+                    return self.finish("Áudio não salvo. Leitura maior que 256 MiB.", failed: true)
+                }
                 try self.player.prepare(data, speed: job.playbackSpeed) { [weak self] success in
                     guard let self, self.generation == id, self.online?.index == index else { return }
                     guard success else { return self.audioError() }
                     // Apenas após o término efetivo do som, nunca ao receber a resposta.
                     self.bufferedBytes += data.count
-                    if self.bufferedBytes <= Recording.maxBufferedBytes { self.parts.append(data) }
-                    else { self.parts.removeAll() }
+                    self.parts.append(data)
                     if index + 1 == count {
-                        guard self.bufferedBytes <= Recording.maxBufferedBytes, self.parts.count == count else {
-                            return self.finish("Áudio não salvo. Leitura maior que 256 MiB.", failed: true)
-                        }
                         self.save(Recording(source: source, parts: self.parts))
                     } else {
                         self.online?.index += 1

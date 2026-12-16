@@ -24,7 +24,8 @@ extension SpeechHTTP {
     static let ephemeral: Transport = { request in
         let session = ephemeralSession()
         defer { session.invalidateAndCancel() }
-        return try await session.data(for: request)
+        let (body, response) = try await session.bytes(for: request)
+        return (try await collectBody(body, response: response), response)
     }
 }
 
@@ -37,7 +38,7 @@ final class LiveRealtimeSocket: RealtimeSocket {
     private init(_ request: URLRequest) {
         session = ephemeralSession()
         task = session.webSocketTask(with: request)
-        task.maximumMessageSize = 2 * 1024 * 1024
+        task.maximumMessageSize = OpenAISpeech.maxEventBytes
         task.resume()
     }
 

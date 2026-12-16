@@ -78,6 +78,7 @@ final class LocalSpeech {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw LocalSpeechError.emptyText
         }
+        if let problem = SpeechText.problem(in: text) { throw problem }
         guard let voice = installedVoice(voiceID) else { throw LocalSpeechError.missingVoice }
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = voice
@@ -167,6 +168,7 @@ final class LocalSpeech {
         try Task.checkCancellation()
         let synthesizer = AVSpeechSynthesizer()
         let (stream, output) = AsyncThrowingStream<LocalAudio.Event, Error>.makeStream()
+        let budget = LocalAudio.Budget()
         // O prazo limita a inatividade, não o tempo total de um texto longo.
         func watchdog() -> Task<Void, Error> {
             Task {
@@ -189,6 +191,11 @@ final class LocalSpeech {
             if pcm.frameLength <= 1 {
                 output.yield(.end)
                 output.finish()
+                return
+            }
+            // O produtor também respeita o limite, inclusive quando o consumidor está ocupado.
+            guard budget.reserve(bytes: Int(pcm.frameLength) * 2) else {
+                output.finish(throwing: LocalSpeechError.tooLong)
                 return
             }
             // O sistema pode reutilizar a memória assim que o callback retornar.
@@ -224,6 +231,19 @@ struct LocalAudio {
     static let maxBytes = Recording.maxBufferedBytes
     let wav: Data
     let words: [Word]
+
+    final class Budget: @unchecked Sendable {
+        private let lock = NSLock()
+        private var remaining = LocalAudio.maxBytes
+
+        func reserve(bytes: Int) -> Bool {
+            lock.withLock {
+                guard (0...remaining).contains(bytes) else { return false }
+                remaining -= bytes
+                return true
+            }
+        }
+    }
 
     struct Word {
         let start: TimeInterval

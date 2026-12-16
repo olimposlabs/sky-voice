@@ -157,6 +157,17 @@ func runElevenLabsFormTests() async throws {
     enter(marker, into: key)
     try choose(tabs, 0)
     guard read.isEnabled else { throw FormError("Botão não reabilitado após correção.") }
+
+    let ordinaryText = form.editor.string
+    form.editor.string = "Exemplo " + marker + "."
+    form.textDidChange(Notification(name: NSText.didChangeNotification, object: form.editor))
+    try action(read)
+    guard reader.state == .idle, reader.failed, !reader.message.contains(marker),
+          player.plays == 0, await transport.requests == 0 else {
+        throw FormError("O formulário permitiu síntese com chave no texto.")
+    }
+    form.editor.string = ordinaryText
+    form.textDidChange(Notification(name: NSText.didChangeNotification, object: form.editor))
     try action(read)
     for _ in 0..<200 where reader.state == .loading { try await Task.sleep(for: .milliseconds(5)) }
     guard reader.state == .playing, player.plays == 1, await transport.requests == 1

@@ -7,6 +7,10 @@ private struct LocalTestFailure: LocalizedError {
 }
 
 func runLocalBufferTests() throws {
+    let budget = LocalAudio.Budget()
+    precondition(budget.reserve(bytes: LocalAudio.maxBytes - 2))
+    precondition(!budget.reserve(bytes: 3) && budget.reserve(bytes: 2))
+    precondition(!budget.reserve(bytes: 1))
     // Conversão sem instanciar um sintetizador ou uma saída de áudio.
     let format = AVAudioFormat(standardFormatWithSampleRate: 22_050, channels: 2)!
     let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4)!

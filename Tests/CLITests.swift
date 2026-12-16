@@ -65,7 +65,8 @@ func runCLITests() async throws {
             precondition(text == demo && voice == "voz-local-teste" && speed == 1.25)
             return localAudio
         },
-        destination: generated
+        destination: generated,
+        keyReadTimeout: .milliseconds(50)
     )
 
     func inputPipe(_ data: Data) throws -> Pipe {
@@ -133,7 +134,21 @@ func runCLITests() async throws {
         precondition(refused.failed(2) && refused.stderr.contains("--allow-network") && !refused.stderr.contains(privateMarker))
         let absent = try await invoke(["render", "--provider", provider, "--allow-network"], text: Data(demo.utf8))
         precondition(absent.failed(2) && absent.stderr.contains("--key-fd"))
+        let textWithKey = Data(("Exemplo " + privateMarker + ".").utf8)
+        let keyInText = try await invoke(["render", "--provider", provider, "--allow-network"],
+                                         text: textWithKey, key: privateMarker)
+        precondition(keyInText.failed(2) && keyInText.stderr.contains("parece conter uma chave"))
+        precondition(!keyInText.stderr.contains(privateMarker))
     }
+    let unclosed = Pipe()
+    let expired = try await invoke(["render", "--provider", "openai", "--allow-network",
+                                    "--key-fd", String(unclosed.fileHandleForReading.fileDescriptor)],
+                                   text: Data(demo.utf8))
+    try unclosed.fileHandleForWriting.close()
+    precondition(expired.failed(2) && expired.stderr.contains("Prazo"))
+    let markerText = "Exemplo " + "sk_" + String(repeating: "0", count: 48)
+    let localRefusal = try await invoke(["render"], text: Data(markerText.utf8))
+    precondition(localRefusal.failed(2) && !localRefusal.stderr.contains(markerText))
     let noOpenAI = await openAI.inputs.isEmpty
     let noEleven = await eleven.texts.isEmpty
     precondition(noOpenAI && noEleven && !files.fileExists(atPath: generated.path))

@@ -10,6 +10,8 @@ protocol RealtimeSocket: AnyObject, Sendable {
 final class OpenAISpeech: Sendable {
     static let voices = ["marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse"]
     static let byteLimit = 720
+    static let maxEventBytes = 2 * 1024 * 1024
+    static let maxTranscriptBytes = 8 * 1024
     static let model = "gpt-realtime-2.1-mini"
     typealias Transport = @Sendable (URLRequest) throws -> any RealtimeSocket
 
@@ -26,6 +28,7 @@ final class OpenAISpeech: Sendable {
         guard let token = SpeechCredentials.token(key) else { throw Failure.invalidKey }
         guard Self.voices.contains(voice), text.utf8.count <= Self.byteLimit,
               text.contains(where: { !$0.isWhitespace }) else { throw Failure.invalidInput }
+        if let problem = SpeechText.problem(in: text, key: token) { throw problem }
 
         let url = URL(string: "wss://api.openai.com/v1/realtime?model=\(Self.model)")!
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
@@ -120,7 +123,8 @@ final class OpenAISpeech: Sendable {
             try Task.checkCancellation()
             let raw = try await socket.receive()
             try Task.checkCancellation()
-            guard let event = try? decoder.decode(Event.self, from: raw) else { throw Failure.invalidResponse }
+            guard raw.count <= maxEventBytes, let event = try? decoder.decode(Event.self, from: raw)
+            else { throw Failure.invalidResponse }
             switch event.type {
             case "error":
                 throw serviceError(event.error)
@@ -149,7 +153,8 @@ final class OpenAISpeech: Sendable {
                     guard !audioDone else { throw Failure.invalidResponse }
                     audioDone = true
                 default:
-                    guard transcript == nil, let final = event.transcript else { throw Failure.mismatch }
+                    guard transcript == nil, let final = event.transcript, final.utf8.count <= maxTranscriptBytes
+                    else { throw Failure.mismatch }
                     transcript = final
                 }
             case "response.done":

@@ -11,6 +11,7 @@ struct SkyVoiceCLI {
         return try await LocalSpeech.render(utterance).wav
     }
     var destination = AudioArchive.defaultDirectory
+    var keyReadTimeout: Duration = .seconds(10)
 
     private static let help = """
         Uso: sky-voice voices [--provider local|openai|elevenlabs]
@@ -43,7 +44,7 @@ struct SkyVoiceCLI {
                 let recording = try await makeRecording(options, stdin: stdin, stderr: stderr)
                 let directory = options.outputDirectory.map { URL(fileURLWithPath: $0, isDirectory: true) }
                     ?? destination
-                let saved = try await AudioArchive(directory: directory.standardizedFileURL).save(recording)
+                let saved = try await AudioArchive(directory: directory).save(recording)
                 try Self.writeJSON(["path": saved.path], to: stdout)
             }
             return 0
@@ -84,6 +85,7 @@ struct SkyVoiceCLI {
         let text = try Self.readText(options.input, stdin: stdin)
         guard text.contains(where: { !$0.isWhitespace }) else { throw UsageError("A entrada de texto está vazia.") }
         if options.provider == .local {
+            if let problem = SpeechText.problem(in: text) { throw UsageError(problem.localizedDescription) }
             do {
                 let wav = try await renderLocal(text, voice, options.speed)
                 return Recording(source: .local, parts: [wav])
@@ -99,9 +101,14 @@ struct SkyVoiceCLI {
         guard let descriptor = options.keyDescriptor else {
             throw UsageError("Informe o descritor da chave do provedor com --key-fd.")
         }
-        let rawKey = try Self.readUTF8(descriptor, limit: 4096,
-                                      errorMessage: "Não foi possível ler a chave por --key-fd. Use até 4096 bytes em UTF-8.")
+        var info = stat()
+        let descriptorError = "Use um pipe ou arquivo legível para --key-fd, com até 4096 bytes em UTF-8."
+        guard fstat(descriptor, &info) == 0,
+              [S_IFIFO, S_IFREG].contains(info.st_mode & S_IFMT) else { throw UsageError(descriptorError) }
+        let rawKey = try Self.readUTF8(descriptor, limit: SpeechCredentials.maxKeyBytes, errorMessage: descriptorError,
+                                      deadline: .now.advanced(by: keyReadTimeout))
         guard let key = SpeechCredentials.token(rawKey) else { throw UsageError("A chave está vazia ou é inválida.") }
+        if let problem = SpeechText.problem(in: text, key: key) { throw UsageError(problem.localizedDescription) }
         let source: Recording.Source
         let limit: Int
         let synthesize: (String) async throws -> Data
@@ -138,10 +145,6 @@ struct SkyVoiceCLI {
             guard part.count <= Recording.maxBufferedBytes - bytes else {
                 throw SynthesisError("Áudio longo demais. Divida o texto em leituras menores.")
             }
-            if source == .elevenLabs {
-                do { try MP3Decoder.validate(part) }
-                catch MP3Decoder.Failure.invalidAudio { throw ElevenLabsSpeech.Failure.invalidAudio }
-            }
             parts.append(part)
             bytes += part.count
         }
@@ -150,7 +153,7 @@ struct SkyVoiceCLI {
 
     private static func readText(_ path: String?, stdin: FileHandle) throws -> String {
         let message = "Use texto UTF-8 de até 1 MiB em stdin ou em um arquivo legível."
-        let limit = 1024 * 1024
+        let limit = SpeechText.maxInputBytes
         guard let path, path != "-" else {
             return try readUTF8(stdin.fileDescriptor, limit: limit, errorMessage: message)
         }
@@ -162,12 +165,16 @@ struct SkyVoiceCLI {
         return try readUTF8(descriptor, limit: limit, errorMessage: message)
     }
 
-    private static func readUTF8(_ descriptor: Int32, limit: Int, errorMessage: String) throws -> String {
+    private static func readUTF8(_ descriptor: Int32, limit: Int, errorMessage: String,
+                                 deadline: ContinuousClock.Instant? = nil) throws -> String {
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 8192)
         var input = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
         while true {
             try Task.checkCancellation()
+            if let deadline, ContinuousClock.now >= deadline {
+                throw UsageError("Prazo para ler a chave esgotado. Feche a ponta de escrita do pipe após enviar a chave.")
+            }
             // Uma entrada incompleta de um pipe continua cancelável com Ctrl+C.
             let ready = poll(&input, 1, 100)
             if ready < 0 && errno == EINTR { continue }

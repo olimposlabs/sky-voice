@@ -89,7 +89,7 @@ printf '%s\n' 'Olá! Esta é uma demonstração do Sky Voice.' |
 | `--input ARQUIVO` | Arquivo de texto comum. O valor `-` (padrão) lê `stdin` até o fim. |
 | `--output-dir PASTA` | Diretório de gravação. O padrão é `~/Documents/Skydive/Sky Voice`. A CLI cria a pasta ao salvar e usa um nome exclusivo. |
 | `--allow-network` | Obrigatório em `render` com OpenAI ou ElevenLabs. Autoriza o envio do texto e a possível cobrança ou o consumo de créditos. |
-| `--key-fd N` | Obrigatório em `render` online. Leia a chave por um descritor herdado maior que 2. Envie até 4 KiB em UTF-8, com uma chave ASCII e quebra de linha final opcional. |
+| `--key-fd N` | Obrigatório em `render` online. Use um descritor herdado maior que 2, aberto para leitura em um pipe ou arquivo comum. A CLI aguarda até 10 segundos pelo conteúdo completo e aceita até 4 KiB em UTF-8, com uma chave ASCII e quebra de linha final opcional. |
 
 Passe a chave diretamente de um gerenciador de segredos ou do serviço chamador por um pipe herdado. Termine a escrita e feche a ponta de envio para sinalizar o fim da chave. Mantenha o valor fora de argumentos, prompts, logs, arquivos versionados e IDs de voz. O exemplo pressupõe que o chamador já passou o descritor `3`.
 
@@ -127,7 +127,7 @@ printf '%s\n' 'Este é um teste local de integração.' |
   "$cli" render --provider local --input - --output-dir ./build/audios
 ```
 
-Em um serviço, execute o binário como subprocesso e passe as opções como argumentos separados. Envie o texto por `stdin`, feche a entrada, leia `stdout` e `stderr` separadamente e confira o código de saída. Se a chamada concluir, abra o arquivo indicado por `path`. A leitura local dispensa credenciais. Para OpenAI ou ElevenLabs, peça autorização para enviar o texto e gerar custos, use `--allow-network` e faça o processo chamador encaminhar a chave por um descritor separado. Preserve a privacidade do texto, do caminho retornado e do WAV também nos logs, backups e registros do agente.
+Em um serviço, execute o binário como subprocesso e passe as opções como argumentos separados. Defina o provedor, o diretório de saída e os descritores no serviço. Para pedidos de terceiros, receba o texto por `stdin` e mantenha os caminhos de arquivo sob controle do serviço. Feche a entrada, leia `stdout` e `stderr` separadamente e confira o código de saída. Se a chamada concluir, abra o arquivo indicado por `path`. A leitura local dispensa credenciais. Para OpenAI ou ElevenLabs, peça autorização para enviar o texto e gerar custos, use `--allow-network` e faça o processo chamador encaminhar a chave por um descritor separado. Preserve a privacidade do texto, do caminho retornado e do WAV também nos logs, backups e registros do agente.
 
 Para quem mantém o código, um `AGENTS.md` é uma convenção opcional para concentrar instruções de colaboração, compilação e testes. Para agentes que só consomem o Sky Voice, o README descreve a integração e a CLI oferece `--help` e saídas estruturadas. [Convenção AGENTS.md](https://agents.md/)
 
@@ -152,7 +152,9 @@ O arquivo final é um WAV PCM de 16 bits, mono, com um único cabeçalho e as am
 
 O app aguarda o fim da reprodução do último trecho. Se você parar, a conexão falhar, o áudio for inválido, a reprodução falhar ou a transcrição da OpenAI divergir, não há arquivo final daquela leitura. Isso também vale quando trechos anteriores já tocaram.
 
-Após a conclusão, o app monta o WAV em um arquivo temporário privado na pasta de destino e só dá o nome definitivo após concluir e sincronizar a escrita. A renomeação é exclusiva. Em caso de colisão, tenta novos identificadores, até oito tentativas. Um erro normal remove o temporário. Uma interrupção abrupta do processo ou do sistema durante a escrita pode deixar um temporário oculto.
+Após a conclusão, o Sky Voice monta o WAV em um temporário privado e usa o mesmo descritor de pasta para criar, renomear e limpar o arquivo. A renomeação é exclusiva e ocorre após a sincronização da escrita. Em caso de colisão, o app tenta novos identificadores, até oito tentativas.
+
+Escolha uma pasta que pertença à conta atual, com gravação reservada ao proprietário e sem permissões adicionais de acesso em listas ACL. O destino final precisa ser uma pasta real. Use uma localização que você controla. Uma falha normal remove o temporário. Uma interrupção abrupta do processo ou do sistema durante a escrita pode deixar um temporário oculto e privado.
 
 ## Vozes e serviços
 
@@ -191,8 +193,8 @@ A disponibilidade e o sotaque dependem da voz, do modelo e da conta. O app usa `
 - A geração online começa pelo botão específico do serviço, na aba **Leitura**, ou pelo comando `render` com autorização explícita. O atalho de iniciar leitura é exclusivo do modo local.
 - Cada trecho gera um pedido. Os limites usados pelo app são 720 bytes UTF-8 para a OpenAI e 1.800 para a ElevenLabs. A divisão favorece frases e quebras de linha e preserva caracteres compostos. O app destaca o trecho atual. Pode haver pausas entre trechos.
 - **Pausar** impede o próximo pedido. Um pedido em andamento pode terminar e o áudio aguarda **Retomar**. **Parar** cancela a tarefa ativa e impede novos pedidos. O serviço ainda pode cobrar pelo que recebeu, mesmo se não houver reprodução ou arquivo salvo. Não há nova tentativa automática nem troca automática de serviço.
-- Na interface, a chave fica na memória da sessão. Para descartá-la, pare a leitura e use **Configuração → Apagar chave**, troque de modo ou encerre o app. Na CLI, o descritor entrega a chave ao processo que autentica os pedidos. Mantenha a chave fora do texto, do ID da voz e de registros. A área de transferência é independente do app.
-- As conexões usam sessões efêmeras, sem armazenamento de credenciais, cookies ou cache de respostas. O cliente recusa redirecionamentos e omite o conteúdo bruto de erros. O tratamento de dados recebido pelo provedor depende das condições e configurações da conta.
+- Na interface, a chave fica na memória da sessão. Para descartá-la, pare a leitura e use **Configuração → Apagar chave**, troque de modo ou encerre o app. Na CLI, o descritor entrega a chave ao processo que autentica os pedidos. O filtro de texto bloqueia a chave ativa e padrões reconhecíveis de chaves, também antes de dividir o texto em trechos. Outros formatos, credenciais de outros serviços e dados pessoais exigem cuidado de quem fornece o texto. A área de transferência é independente do app.
+- As conexões usam sessões efêmeras, com credenciais nos cabeçalhos e sem armazenamento de cookies ou cache de respostas. O cliente recusa redirecionamentos e omite o conteúdo bruto de erros. A ElevenLabs tem limites de 16 MiB por resposta de áudio e 64 KiB para o corpo de erro. O MP3 é conferido antes de chegar ao reprodutor ou ao arquivo. Na OpenAI, além do limite de áudio, cada evento tem limite de 2 MiB e a transcrição final tem limite de 8 KiB. O tratamento de dados recebido pelo provedor depende das condições e configurações da conta.
 - O app não cria arquivos de texto ou registros de chaves. **Os WAVs são persistentes e contêm a fala.** Os arquivos são criados com permissões de leitura e escrita apenas para o proprietário (`0600`). Não há criptografia própria do app. Verifique permissões, sincronização de Documentos e backups antes de narrar dados confidenciais.
 
 ## Limitações e solução de problemas
@@ -203,7 +205,7 @@ A disponibilidade e o sotaque dependem da voz, do modelo e da conta. O app usa `
 | Interrupção por transcrição | Confira números e nomes. O aviso indica o trecho em leituras longas. A voz local evita enviar o texto novamente. |
 | Falha na API | Confira conexão, acesso ao modelo, chave, limites e créditos. A OpenAI tem prazo de espera de 120 segundos por trecho. |
 | Áudio não salvo | Confira o caminho mostrado, o espaço livre e a permissão de Documentos em Privacidade e Segurança. Verifique se o destino é uma pasta gravável. Corrija a causa antes de repetir a leitura, pois uma nova geração pode ter custo. |
-| Áudio muito longo | Divida o texto em leituras menores. O app limita a 256 MiB o áudio local e o conjunto de trechos mantidos em memória por leitura online. Cada trecho da OpenAI admite até 24 MiB de PCM e cada MP3 da ElevenLabs até 64 MiB após decodificação. O WAV clássico precisa ter menos de 4 GiB. |
+| Leitura muito longa | Divida o texto em leituras menores. A entrada é limitada a 1 MiB em UTF-8. O conjunto de áudios recebidos e o total de amostras PCM no WAV têm limite de 256 MiB por leitura. Cada trecho da OpenAI admite até 24 MiB de PCM e cada MP3 da ElevenLabs até 64 MiB após decodificação. |
 | Pausas ou pronúncia irregular | A qualidade varia entre vozes e serviços. O app não remove silêncios da síntese. O decodificador detecta quadros MP3 incompletos, mas não consegue identificar a ausência de quadros inteiros sem uma referência de duração. |
 
 ## Testes
@@ -225,6 +227,7 @@ A primeira opção usa dados sintéticos, incluindo PCM, WAV e MP3, transportes 
 | Linha de comando | Ajuda, vozes, argumentos, texto de arquivo e `stdin`, autorização da rede, chave por descritor, WAV e JSON nos três modos, erros de entrada, síntese, fidelidade e gravação. |
 | Leitura em nuvem | Eventos Realtime, áudio e transcrição, erros de resposta, credenciais sintéticas, cancelamento, tempo esgotado, modelos, isolamento entre provedores e ausência de segredos nas mensagens. |
 | Leitura local | Conversão de amostras e destaque com ou sem marcadores. Na suíte completa, Luciana e Joana produziram áudio não silencioso em memória no Mac de teste. |
+| Segurança | Bloqueio de chave no texto, prazo de leitura do descritor, resposta acima do limite, MP3 incompleto, pasta redirecionada, permissões compartilhadas e ACLs em pastas sintéticas. |
 
 **Experiência real relatada pelo usuário.** A OpenAI Realtime reproduziu fielmente uma frase curta em um teste anterior ao salvamento. O usuário também confirmou na versão 1.3.0 que uma leitura local gerou um WAV e que o Finder o abriu corretamente. Na versão 1.4.0, as integrações online foram exercitadas apenas com transportes simulados.
 
