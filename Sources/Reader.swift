@@ -79,6 +79,12 @@ final class Reader {
         }
     }
 
+    func saveAgentAlert(_ wav: Data) {
+        guard state == .idle else { return }
+        savedFile = nil
+        save(Recording(source: .local, parts: [wav]), successMessage: "Aviso salvo")
+    }
+
     func readOpenAI(_ text: String, voice: String, speed: Double, key: String) {
         guard (0.5...2.0).contains(speed) else { return }
         readOnline(text, key: key, source: .openAI, limit: OpenAISpeech.byteLimit, playbackSpeed: speed) { [service] chunk in
@@ -168,7 +174,7 @@ final class Reader {
         }
     }
 
-    private func save(_ recording: Recording) {
+    private func save(_ recording: Recording, successMessage: String = "Leitura concluída e salva") {
         // Solte o texto e a operação de síntese (que contém a chave) antes de gravar.
         generation = UUID()
         if online != nil { player.stop() } else { local.stop() }
@@ -181,7 +187,7 @@ final class Reader {
             do {
                 let url = try await archive.save(recording)
                 self?.savedFile = url
-                self?.finish("Leitura concluída e salva")
+                self?.finish(successMessage)
             } catch {
                 let reason = (error as? AudioArchive.Failure) ?? .write
                 self?.finish("Áudio não salvo. " + reason.localizedDescription, failed: true)

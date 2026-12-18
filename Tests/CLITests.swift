@@ -57,6 +57,7 @@ func runCLITests() async throws {
     let eleven = CLIElevenLabs()
     let demo = "Frase sintética de teste em português."
     let localAudio = try PCM.wav(Data([1, 2, 3, 4]), sampleRate: 22_050)
+    var spoken: [String] = []
     let command = SkyVoiceCLI(
         openAI: OpenAISpeech { openAI.open($0) },
         elevenLabs: ElevenLabsSpeech { try await eleven.respond($0) },
@@ -64,6 +65,11 @@ func runCLITests() async throws {
         renderLocal: { text, voice, speed in
             precondition(text == demo && voice == "voz-local-teste" && speed == 1.25)
             return localAudio
+        },
+        playLocal: { text, voice, speed, onStart in
+            precondition(voice == "voz-local-teste" && speed == 1.25)
+            spoken.append(text)
+            onStart()
         },
         destination: generated,
         keyReadTimeout: .milliseconds(50)
@@ -149,6 +155,17 @@ func runCLITests() async throws {
     let markerText = "Exemplo " + "sk_" + String(repeating: "0", count: 48)
     let localRefusal = try await invoke(["render"], text: Data(markerText.utf8))
     precondition(localRefusal.failed(2) && !localRefusal.stderr.contains(markerText))
+    let speakRefusal = try await invoke(["speak"], text: Data(markerText.utf8))
+    precondition(speakRefusal.failed(2) && !speakRefusal.stderr.contains(markerText) && spoken.isEmpty)
+    let speakNetwork = try await invoke(["speak", "--allow-network"], text: Data(demo.utf8))
+    precondition(speakNetwork.failed(2) && spoken.isEmpty)
+    let played = try await invoke(["speak", "--speed", "1.25", "--timing"], text: Data(demo.utf8))
+    let timings = try played.stderr.split(separator: "\n").map { line in
+        try JSONDecoder().decode(CLITestTiming.self, from: Data(line.utf8))
+    }
+    precondition(played.status == 0 && played.stdout.isEmpty && spoken == [demo] && !played.stderr.contains(demo))
+    precondition(timings.map(\.stage) == ["entrada_lida", "primeira_palavra", "fala_concluida"])
+    precondition(timings.map(\.elapsed_ms) == timings.map(\.elapsed_ms).sorted())
     let noOpenAI = await openAI.inputs.isEmpty
     let noEleven = await eleven.texts.isEmpty
     precondition(noOpenAI && noEleven && !files.fileExists(atPath: generated.path))
@@ -159,7 +176,11 @@ func runCLITests() async throws {
     precondition(fromStdin.stderr.isEmpty && firstLocal.deletingLastPathComponent().path == generated.path)
     precondition(contents == localAudio)
     let path = try makeInput(Data(demo.utf8))
-    let fromFile = try await invoke(["render", "--speed", "1.25", "--input", path, "--output-dir", alternative.path])
+    let fromFile = try await invoke(["render", "--timing", "--speed", "1.25", "--input", path, "--output-dir", alternative.path])
+    let renderTimings = try fromFile.stderr.split(separator: "\n").map { line in
+        try JSONDecoder().decode(CLITestTiming.self, from: Data(line.utf8))
+    }
+    precondition(renderTimings.map(\.stage) == ["entrada_lida", "sintese_pronta", "wav_pronto"])
     let secondLocal = try fromFile.output()
     let otherContents = try Data(contentsOf: secondLocal)
     precondition(secondLocal.deletingLastPathComponent().path == alternative.path && otherContents == localAudio)
@@ -213,4 +234,9 @@ func runCLITests() async throws {
         let permissions = try files.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
         precondition(permissions == 0o600)
     }
+}
+
+private struct CLITestTiming: Decodable {
+    let stage: String
+    let elapsed_ms: Int
 }

@@ -225,6 +225,63 @@ final class LocalSpeech {
         }
         throw LocalSpeechError.interrupted
     }
+
+    static func playDirect(_ utterance: AVSpeechUtterance, onStart: () -> Void) async throws {
+        try Task.checkCancellation()
+        let synthesizer = AVSpeechSynthesizer()
+        let (events, output) = AsyncThrowingStream<DirectSpeechDelegate.Event, Error>.makeStream(bufferingPolicy: .bufferingNewest(16))
+        let delegate = DirectSpeechDelegate(output: output)
+        synthesizer.delegate = delegate
+        func watchdog() -> Task<Void, Error> {
+            Task {
+                try await Task.sleep(for: .seconds(20))
+                output.finish(throwing: LocalSpeechError.interrupted)
+            }
+        }
+        var timeout = watchdog()
+        var started = false
+        defer {
+            timeout.cancel()
+            output.finish()
+            synthesizer.delegate = nil
+            synthesizer.stopSpeaking(at: .immediate)
+            withExtendedLifetime(delegate) {}
+        }
+        synthesizer.speak(utterance)
+        for try await event in events {
+            try Task.checkCancellation()
+            if event == .finished { return }
+            if !started {
+                started = true
+                onStart()
+            }
+            timeout.cancel()
+            timeout = watchdog()
+        }
+        try Task.checkCancellation()
+        throw LocalSpeechError.interrupted
+    }
+}
+
+private final class DirectSpeechDelegate: NSObject, AVSpeechSynthesizerDelegate {
+    enum Event: Sendable { case progress, finished }
+    let output: AsyncThrowingStream<Event, Error>.Continuation
+
+    init(output: AsyncThrowingStream<Event, Error>.Continuation) {
+        self.output = output
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, willSpeakRangeOfSpeechString range: NSRange,
+                           utterance: AVSpeechUtterance) { output.yield(.progress) }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        output.yield(.finished)
+        output.finish()
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        output.finish(throwing: LocalSpeechError.interrupted)
+    }
 }
 
 struct LocalAudio {

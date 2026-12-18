@@ -18,6 +18,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var window: NSWindow?
     private var content: ReaderView?
     private var reader: Reader?
+    private var alertListener: AgentAlertListener?
+    private var alertPlayback: AgentAlertPlayback?
     private let appName = SkyVoiceApp.displayName
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -46,6 +48,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         window.initialFirstResponder = content.editor
         self.content = content
         self.window = window
+        let refreshView = reader.onChange
+        reader.onChange = { [weak self, weak reader] in
+            self?.alertPlayback?.setReaderIdle(reader?.state == .idle)
+            refreshView()
+        }
         window.center()
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(content.editor)
@@ -69,8 +76,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         return .terminateLater
     }
 
-    func windowWillClose(_ notification: Notification) { content?.closeSession() }
-    func applicationWillTerminate(_ notification: Notification) { content?.closeSession() }
+    func windowWillClose(_ notification: Notification) { closeSession() }
+    func applicationWillTerminate(_ notification: Notification) { closeSession() }
+
+    private func closeSession() {
+        stopAlerts()
+        content?.closeSession()
+    }
 
     private func makeMenus() {
         let bar = NSMenu()
@@ -100,6 +112,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         reading.addItem(withTitle: "Pausar ou retomar", action: #selector(togglePause), keyEquivalent: "p").target = self
         reading.addItem(withTitle: "Parar", action: #selector(stop), keyEquivalent: ".").target = self
 
+        let alerts = menu("Avisos")
+        alerts.addItem(withTitle: "Ativar avisos locais", action: #selector(toggleAlerts), keyEquivalent: "").target = self
+        alerts.addItem(withTitle: "Silenciar e limpar fila", action: #selector(silenceAlerts), keyEquivalent: "").target = self
+        alerts.addItem(withTitle: "Salvar último aviso", action: #selector(saveLastAlert), keyEquivalent: "").target = self
+
         let windows = menu("Janela")
         windows.addItem(withTitle: "Minimizar", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         windows.addItem(withTitle: "Fechar", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -112,9 +129,56 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     @objc private func togglePause() { content?.togglePause() }
     @objc private func stop() { content?.stop() }
 
+    @objc private func toggleAlerts() {
+        if alertListener != nil {
+            stopAlerts()
+            return
+        }
+        guard let reader else { return }
+        guard let voice = LocalSpeech.availableVoices().first else {
+            showAlertError("Escolha uma voz em português nos ajustes de acessibilidade do macOS.")
+            return
+        }
+        do {
+            guard let channel = AgentAlertChannel.forCurrentUser() else { throw AgentAlertChannel.Failure.unavailable }
+            let playback = AgentAlertPlayback(speaker: LocalSpeech(), voiceID: voice.id, readerIdle: reader.state == .idle)
+            alertListener = try channel.listen { [weak playback] in playback?.enqueue($0) }
+            alertPlayback = playback
+        } catch {
+            showAlertError(error.localizedDescription)
+        }
+    }
+
+    private func stopAlerts() {
+        alertListener = nil
+        alertPlayback?.silence()
+        alertPlayback = nil
+    }
+
+    @objc private func silenceAlerts() { alertPlayback?.silence() }
+
+    @objc private func saveLastAlert() {
+        guard let wav = alertPlayback?.lastAudio else { return }
+        reader?.saveAgentAlert(wav)
+    }
+
+    private func showAlertError(_ message: String) {
+        guard let window else { return }
+        let alert = NSAlert()
+        alert.messageText = "Avisos locais indisponíveis"
+        alert.informativeText = message
+        alert.beginSheetModal(for: window)
+    }
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(showSettings) { return content != nil }
         if menuItem.action == #selector(readLocal) { return content?.canReadLocal == true }
+        if menuItem.action == #selector(toggleAlerts) {
+            menuItem.state = alertListener == nil ? .off : .on
+            return reader != nil
+        }
+        if menuItem.action == #selector(silenceAlerts) { return alertPlayback?.hasPendingAudio == true }
+        if menuItem.action == #selector(saveLastAlert) { return reader?.state == .idle && alertPlayback?.lastAudio != nil }
         return content?.canStop == true
     }
 }

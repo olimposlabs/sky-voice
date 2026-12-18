@@ -25,6 +25,8 @@ enum TestMain {
             try await runElevenLabsFormTests()
             try await runCLITests()
             print("CLI, saídas JSON, avisos, três modos e falhas simuladas OK")
+            try await runAgentAlertTests()
+            print("Avisos de agentes, canal privado, adesão, fila e salvamento sob demanda OK")
             if !CommandLine.arguments.contains("--mocks") {
                 try await runLocalSpeechTests()
             }

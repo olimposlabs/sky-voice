@@ -21,7 +21,7 @@ executable=$(plutil -extract CFBundleExecutable raw Resources/Info.plist)
 icon=$(plutil -extract CFBundleIconFile raw Resources/Info.plist)
 ./scripts/icon.sh
 compile -O Sources/*.swift -o ".build/$executable"
-compile -O "${speech_sources[@]}" Sources/LiveTransport.swift CLI/*.swift -o .build/sky-voice
+compile -O "${speech_sources[@]}" "${alert_sources[@]}" Sources/LiveTransport.swift CLI/*.swift -o .build/sky-voice
 
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp ".build/$executable" "$app/Contents/MacOS/"

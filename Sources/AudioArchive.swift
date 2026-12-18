@@ -127,7 +127,7 @@ struct AudioArchive: Sendable {
               hasNoAllowACL(fd) else { throw Failure.permission }
     }
 
-    private static func hasNoAllowACL(_ fd: Int32) -> Bool {
+    static func hasNoAllowACL(_ fd: Int32) -> Bool {
         guard let acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED) else { return errno == ENOENT }
         defer { acl_free(UnsafeMutableRawPointer(acl)) }
         var cursor = Int32(ACL_FIRST_ENTRY.rawValue)

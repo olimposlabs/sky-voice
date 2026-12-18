@@ -10,15 +10,25 @@ struct SkyVoiceCLI {
         let utterance = try LocalSpeech.utterance(text: text, voiceID: voice, speed: speed)
         return try await LocalSpeech.render(utterance).wav
     }
+    var playLocal: (String, String, Double, () -> Void) async throws -> Void = { text, voice, speed, onStart in
+        let utterance = try LocalSpeech.utterance(text: text, voiceID: voice, speed: speed)
+        try await LocalSpeech.playDirect(utterance, onStart: onStart)
+    }
     var destination = AudioArchive.defaultDirectory
     var keyReadTimeout: Duration = .seconds(10)
+    var deliverAlert: (AgentAlert) -> Void = { _ = AgentAlertChannel.forCurrentUser()?.send($0) }
 
     private static let help = """
         Uso: sky-voice voices [--provider local|openai|elevenlabs]
              sky-voice render [opções]
+             sky-voice speak [--input ARQUIVO] [--voice ID] [--speed VALOR] [--timing]
+             sky-voice alert --agent claude|codex [--project RÓTULO]
 
         voices lista as vozes em JSON, sem conexão.
         render sintetiza um WAV e devolve o caminho absoluto em JSON.
+        speak toca a voz local diretamente e aguarda o fim da fala. Não grava um WAV.
+        alert lê o JSON de um hook em stdin e encaminha um aviso ao app aberto, se ativado.
+        --project é um rótulo opcional falado no aviso. Use até 40 caracteres, sem caminhos.
 
         --provider NOME   local (padrão), openai ou elevenlabs
         --voice ID        ID listado por voices ou ID próprio na ElevenLabs
@@ -28,11 +38,13 @@ struct SkyVoiceCLI {
         --output-dir DIR  Pasta de saída. Padrão: ~/Documents/Skydive/Sky Voice
         --allow-network   Autoriza envio do texto e possível cobrança do provedor
         --key-fd N        Lê a chave de um descritor de arquivo herdado maior que 2
+        --timing          Exibe durações em JSON por etapa de speak ou render, em stderr
         -h, --help        Mostra esta ajuda
         """
 
     func run(_ arguments: [String], stdin: FileHandle = .standardInput,
              stdout: FileHandle = .standardOutput, stderr: FileHandle = .standardError) async -> Int32 {
+        let start = ContinuousClock.now
         do {
             try Task.checkCancellation()
             switch try Command(arguments) {
@@ -41,11 +53,41 @@ struct SkyVoiceCLI {
             case .voices(let provider):
                 try Self.writeJSON(voices(for: provider), to: stdout)
             case .render(let options):
-                let recording = try await makeRecording(options, stdin: stdin, stderr: stderr)
+                let mark = Self.timing(options.timing, since: start, to: stderr)
+                let recording = try await makeRecording(options, stdin: stdin, stderr: stderr) { mark("entrada_lida") }
+                mark("sintese_pronta")
                 let directory = options.outputDirectory.map { URL(fileURLWithPath: $0, isDirectory: true) }
                     ?? destination
                 let saved = try await AudioArchive(directory: directory).save(recording)
+                mark("wav_pronto")
                 try Self.writeJSON(["path": saved.path], to: stdout)
+            case .speak(let options):
+                let mark = Self.timing(options.timing, since: start, to: stderr)
+                let text = try Self.readText(options.input, stdin: stdin)
+                mark("entrada_lida")
+                guard text.contains(where: { !$0.isWhitespace }) else { throw UsageError("A entrada de texto está vazia.") }
+                if let problem = SpeechText.problem(in: text) { throw UsageError(problem.localizedDescription) }
+                guard let voice = options.voice ?? localVoices().first?.id else {
+                    throw UsageError("Nenhuma voz instalada em português. Consulte o comando voices.")
+                }
+                try await playLocal(text, voice, options.speed) { mark("primeira_palavra") }
+                mark("fala_concluida")
+            case .alert(let agent, let project):
+                let input: String?
+                do {
+                    input = try Self.readUTF8(stdin.fileDescriptor, limit: 1024 * 1024,
+                                              errorMessage: "Evento de hook inválido.",
+                                              deadline: .now.advanced(by: .seconds(1)))
+                } catch is UsageError {
+                    input = nil
+                }
+                let alert = input.flatMap { AgentAlert(hookJSON: $0, agent: agent, project: project) }
+                try Task.checkCancellation()
+                if let alert {
+                    deliverAlert(alert)
+                }
+                // O Stop do Codex espera JSON no sucesso. Um objeto vazio deixa a decisão com o agente.
+                if agent == .codex { try? Self.writeJSON([String: String](), to: stdout) }
             }
             return 0
         } catch let error as UsageError {
@@ -73,7 +115,8 @@ struct SkyVoiceCLI {
         }
     }
 
-    private func makeRecording(_ options: RenderOptions, stdin: FileHandle, stderr: FileHandle) async throws -> Recording {
+    private func makeRecording(_ options: RenderOptions, stdin: FileHandle, stderr: FileHandle,
+                               onInput: () -> Void) async throws -> Recording {
         let available = voices(for: options.provider)
         guard let voice = options.voice ?? available.first?.id else {
             throw UsageError("Nenhuma voz instalada em português. Consulte o comando voices.")
@@ -83,6 +126,7 @@ struct SkyVoiceCLI {
         }
 
         let text = try Self.readText(options.input, stdin: stdin)
+        onInput()
         guard text.contains(where: { !$0.isWhitespace }) else { throw UsageError("A entrada de texto está vazia.") }
         if options.provider == .local {
             if let problem = SpeechText.problem(in: text) { throw UsageError(problem.localizedDescription) }
@@ -106,7 +150,8 @@ struct SkyVoiceCLI {
         guard fstat(descriptor, &info) == 0,
               [S_IFIFO, S_IFREG].contains(info.st_mode & S_IFMT) else { throw UsageError(descriptorError) }
         let rawKey = try Self.readUTF8(descriptor, limit: SpeechCredentials.maxKeyBytes, errorMessage: descriptorError,
-                                      deadline: .now.advanced(by: keyReadTimeout))
+                                      deadline: .now.advanced(by: keyReadTimeout),
+                                      timeoutMessage: "Prazo para ler a chave esgotado. Feche a ponta de escrita do pipe após enviar a chave.")
         guard let key = SpeechCredentials.token(rawKey) else { throw UsageError("A chave está vazia ou é inválida.") }
         if let problem = SpeechText.problem(in: text, key: key) { throw UsageError(problem.localizedDescription) }
         let source: Recording.Source
@@ -166,14 +211,14 @@ struct SkyVoiceCLI {
     }
 
     private static func readUTF8(_ descriptor: Int32, limit: Int, errorMessage: String,
-                                 deadline: ContinuousClock.Instant? = nil) throws -> String {
+                                 deadline: ContinuousClock.Instant? = nil, timeoutMessage: String? = nil) throws -> String {
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 8192)
         var input = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
         while true {
             try Task.checkCancellation()
             if let deadline, ContinuousClock.now >= deadline {
-                throw UsageError("Prazo para ler a chave esgotado. Feche a ponta de escrita do pipe após enviar a chave.")
+                throw UsageError(timeoutMessage ?? errorMessage)
             }
             // Uma entrada incompleta de um pipe continua cancelável com Ctrl+C.
             let ready = poll(&input, 1, 100)
@@ -198,6 +243,16 @@ struct SkyVoiceCLI {
         var data = try encoder.encode(value)
         data.append(10)
         try output.write(contentsOf: data)
+    }
+
+    private static func timing(_ enabled: Bool, since start: ContinuousClock.Instant,
+                               to output: FileHandle) -> (String) -> Void {
+        return { stage in
+            guard enabled else { return }
+            let duration = start.duration(to: .now).components
+            let elapsed = duration.seconds * 1000 + duration.attoseconds / 1_000_000_000_000_000
+            try? Self.writeJSON(TimingEvent(stage: stage, elapsed_ms: elapsed), to: output)
+        }
     }
 
     private static func writeLine(_ line: String, to output: FileHandle) throws {
@@ -226,6 +281,11 @@ private struct Voice: Encodable {
     let language: String?
 }
 
+private struct TimingEvent: Encodable {
+    let stage: String
+    let elapsed_ms: Int64
+}
+
 private enum Provider: String {
     case local
     case openAI = "openai"
@@ -248,6 +308,7 @@ private struct RenderOptions {
     let input: String?
     let outputDirectory: String?
     let keyDescriptor: Int32?
+    let timing: Bool
 
     init(provider: Provider, flags: [String: String]) throws {
         if provider == .local {
@@ -282,6 +343,7 @@ private struct RenderOptions {
         input = flags["--input"]
         outputDirectory = flags["--output-dir"]
         keyDescriptor = flags["--key-fd"].flatMap { Int32($0) }
+        timing = flags["--timing"] != nil
     }
 }
 
@@ -289,6 +351,8 @@ private enum Command {
     case help
     case voices(Provider)
     case render(RenderOptions)
+    case speak(RenderOptions)
+    case alert(AgentAlert.Agent, String?)
 
     init(_ arguments: [String]) throws {
         var rest = arguments[...]
@@ -301,21 +365,26 @@ private enum Command {
             self = .help
             return
         }
-        guard verb == "voices" || verb == "render" else { throw UsageError("Comando desconhecido. Use --help.") }
+        let accepted: Set<String>
+        switch verb {
+        case "voices": accepted = ["--provider"]
+        case "render":
+            accepted = ["--provider", "--voice", "--speed", "--model", "--input", "--output-dir", "--allow-network", "--key-fd", "--timing"]
+        case "speak": accepted = ["--voice", "--speed", "--input", "--timing"]
+        case "alert": accepted = ["--agent", "--project"]
+        default: throw UsageError("Comando desconhecido. Use --help.")
+        }
         if rest.count == 1, let flag = rest.first, help.contains(flag) {
             self = .help
             return
         }
 
-        let accepted: Set<String> = verb == "voices" ? ["--provider"] : [
-            "--provider", "--voice", "--speed", "--model", "--input", "--output-dir", "--allow-network", "--key-fd"
-        ]
         var flags: [String: String] = [:]
         while let flag = rest.popFirst() {
             guard accepted.contains(flag), flags[flag] == nil else {
                 throw UsageError("Opção desconhecida ou repetida. Consulte --help.")
             }
-            if flag == "--allow-network" {
+            if flag == "--allow-network" || flag == "--timing" {
                 flags[flag] = "true"
             } else {
                 guard let value = rest.popFirst(), !value.isEmpty, !value.hasPrefix("--") else {
@@ -323,6 +392,21 @@ private enum Command {
                 }
                 flags[flag] = value
             }
+        }
+        if verb == "alert" {
+            guard let value = flags["--agent"], let agent = AgentAlert.Agent(rawValue: value) else {
+                throw UsageError("Use --agent claude ou --agent codex.")
+            }
+            let project = flags["--project"]
+            guard AgentAlert.validProject(project) else {
+                throw UsageError("Use um rótulo de projeto curto, com letras, números, espaços, pontos, hífens ou sublinhados.")
+            }
+            self = .alert(agent, project)
+            return
+        }
+        if verb == "speak" {
+            self = .speak(try RenderOptions(provider: .local, flags: flags))
+            return
         }
         guard let provider = Provider(rawValue: flags["--provider"] ?? "local") else {
             throw UsageError("Provedor inválido. Escolha local, openai ou elevenlabs.")

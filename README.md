@@ -1,6 +1,6 @@
 # Sky Voice
 
-O Sky Voice 1.4.0 é um leitor de texto nativo para macOS. Cole ou digite uma resposta, escolha uma voz e ouça a leitura em português. Ao terminar, o app salva **um arquivo WAV por leitura**. Abra esse arquivo para ouvir novamente sem gerar áudio nem gastar créditos. A CLI `sky-voice` gera os mesmos WAVs para uso em scripts e serviços.
+O Sky Voice 1.4.0 é um leitor de texto nativo para macOS. Cole ou digite uma resposta, escolha uma voz e ouça a leitura em português. Ao terminar, o app salva **um arquivo WAV por leitura manual**. Abra esse arquivo para ouvir novamente sem gerar áudio nem gastar créditos. A CLI `sky-voice` gera os mesmos WAVs para uso em scripts e serviços. [Avisos locais](#avisos-locais-de-agentes) para Claude Code e Codex podem ser ativados por projeto.
 
 O Sky Voice é propriedade da **Olimpos Labs**. O código do Sky Voice foi gerado com Skydive e Codex usando apenas comandos de voz. A versão original foi criada no Codex com “Astra 3 no Ultra” (`gpt-6.3-astra`, nível de raciocínio Ultra). A implementação usa Swift, AppKit, AVFoundation e AudioToolbox.
 
@@ -79,17 +79,20 @@ printf '%s\n' 'Olá! Esta é uma demonstração do Sky Voice.' |
 | `--help` | Mostra a lista de comandos e opções em `stdout`. |
 | `voices` | Lista vozes locais ou do catálogo embutido em um array JSON. Cada item tem `id` e `name`. As vozes locais incluem `language`. Uma lista vazia indica que nenhuma voz em português está instalada. A consulta funciona offline para todos os provedores. |
 | `render` | Lê texto UTF-8 de até 1 MiB e aguarda a gravação. Devolve uma linha JSON com a chave `path`, cujo valor é o caminho absoluto do WAV. |
+| `speak` | Lê a mesma entrada UTF-8 e toca pela voz local do Mac. Aguarda o fim da fala, com `stdout` vazio. Use para ouvir uma resposta sem precisar de WAV. |
+| `alert --agent claude\|codex [--project RÓTULO]` | Recebe o JSON de um hook por `stdin`. Envia o aviso ao app já aberto quando a recepção está ativada. O hook do Codex recebe `{}` em `stdout`. |
 
 | Opção | Valor e comportamento |
 | --- | --- |
 | `--provider` | `local` (padrão), `openai` ou `elevenlabs`. Disponível em `voices` e `render`. |
-| `--voice ID` | Opção de `render`. Use um `id` listado por `voices` ou um ID próprio da ElevenLabs. O padrão é a primeira voz do provedor. |
+| `--voice ID` | Opção de `render` e `speak`. Use um `id` listado por `voices` ou, em `render` com ElevenLabs, um ID próprio do serviço. O padrão é a primeira voz do provedor. |
 | `--speed VALOR` | `0.5` a `2.0` no modo local, `0.7` a `1.2` na ElevenLabs. O padrão é `1.0`. O WAV da OpenAI preserva o ritmo da geração e essa opção é rejeitada nesse provedor. |
 | `--model ID` | Somente na ElevenLabs. Aceita `eleven_multilingual_v2` (padrão) ou `eleven_flash_v2_5`. |
 | `--input ARQUIVO` | Arquivo de texto comum. O valor `-` (padrão) lê `stdin` até o fim. |
 | `--output-dir PASTA` | Diretório de gravação. O padrão é `~/Documents/Skydive/Sky Voice`. A CLI cria a pasta ao salvar e usa um nome exclusivo. |
 | `--allow-network` | Obrigatório em `render` com OpenAI ou ElevenLabs. Autoriza o envio do texto e a possível cobrança ou o consumo de créditos. |
 | `--key-fd N` | Obrigatório em `render` online. Use um descritor herdado maior que 2, aberto para leitura em um pipe ou arquivo comum. A CLI aguarda até 10 segundos pelo conteúdo completo e aceita até 4 KiB em UTF-8, com uma chave ASCII e quebra de linha final opcional. |
+| `--timing` | Opção de `render` e `speak`. Escreve uma linha JSON por etapa em `stderr`, com `stage` e `elapsed_ms` desde a entrada no comando. |
 
 Passe a chave diretamente de um gerenciador de segredos ou do serviço chamador por um pipe herdado. Termine a escrita e feche a ponta de envio para sinalizar o fim da chave. Mantenha o valor fora de argumentos, prompts, logs, arquivos versionados e IDs de voz. O exemplo pressupõe que o chamador já passou o descritor `3`.
 
@@ -130,6 +133,82 @@ printf '%s\n' 'Este é um teste local de integração.' |
 Em um serviço, execute o binário como subprocesso e passe as opções como argumentos separados. Defina o provedor, o diretório de saída e os descritores no serviço. Para pedidos de terceiros, receba o texto por `stdin` e mantenha os caminhos de arquivo sob controle do serviço. Feche a entrada, leia `stdout` e `stderr` separadamente e confira o código de saída. Se a chamada concluir, abra o arquivo indicado por `path`. A leitura local dispensa credenciais. Para OpenAI ou ElevenLabs, peça autorização para enviar o texto e gerar custos, use `--allow-network` e faça o processo chamador encaminhar a chave por um descritor separado. Preserve a privacidade do texto, do caminho retornado e do WAV também nos logs, backups e registros do agente.
 
 Para quem mantém o código, um `AGENTS.md` é uma convenção opcional para concentrar instruções de colaboração, compilação e testes. Para agentes que só consomem o Sky Voice, o README descreve a integração e a CLI oferece `--help` e saídas estruturadas. [Convenção AGENTS.md](https://agents.md/)
+
+## Latência da resposta por voz
+
+Quando a resposta já estiver pronta e o objetivo for ouvi-la, use `speak` com o app fechado. O comando usa a voz local e começa a falar sem precisar montar ou gravar um WAV. Use `render` quando precisar guardar ou reutilizar o áudio. Execute uma fala por vez.
+
+```sh
+printf '%s\n' 'O relatório ficou pronto.' | "$cli" speak --timing
+```
+
+Para separar as etapas, registre no chamador a hora do pedido ao agente e a hora em que o texto completo está pronto para o Sky Voice. A diferença inclui o trabalho do agente e das ferramentas que ele tiver usado. Depois, use as marcas da CLI para medir a parte local. `speak` mede `entrada_lida`, `primeira_palavra` e `fala_concluida`. `render` mede `entrada_lida`, `sintese_pronta` e `wav_pronto`. O chamador pode registrar separadamente a inicialização da CLI e, no fluxo com WAV, do reprodutor.
+
+`primeira_palavra` vem do callback de fala do macOS. O tempo do dispositivo de saída, como fones Bluetooth, fica fora dessa medição. Os dois comandos validam o texto completo antes da síntese. Se o agente ainda estiver gerando a resposta ou mantiver o pipe aberto, `speak` aguarda o fim dessa entrada. Os eventos de tempo contêm apenas o nome da etapa e a duração.
+
+## Avisos locais de agentes
+
+Abra uma única instância do Sky Voice e escolha **Avisos → Ativar avisos locais**. A recepção começa desativada em cada abertura. Ela usa a primeira voz em português disponível no Mac, mesmo se o editor estiver configurado para OpenAI ou ElevenLabs.
+
+No projeto em que quiser ouvir avisos, acrescente os hooks abaixo ao arquivo indicado, preservando os hooks existentes. Use o caminho absoluto para `sky-voice` dentro do pacote compilado. Mantenha o caminho entre aspas simples para o shell usá-lo literalmente. Se o caminho contiver apóstrofo, aplique o escape de shell e de JSON antes de colá-lo. Escolha um rótulo curto apropriado para ser ouvido por quem estiver perto ou omita `--project`. Para ouvir apenas pedidos de atenção, configure somente `PermissionRequest`.
+
+### Claude Code
+
+Use `.claude/settings.local.json` na raiz do projeto. `Stop` informa que terminou uma resposta. `PermissionRequest` observa pedidos de aprovação e deixa a decisão para o usuário. Se quiser acompanhar perguntas enviadas como notificação, use também `Notification` com o matcher `elicitation_dialog|elicitation_url_dialog|agent_needs_input`. [Referência de hooks do Claude Code](https://code.claude.com/docs/en/hooks)
+
+```json
+{
+  "hooks": {
+    "Stop": [{"hooks": [{
+      "type": "command",
+      "command": "'/caminho/Sky Voice.app/Contents/MacOS/sky-voice' alert --agent claude --project 'Projeto Piloto'",
+      "timeout": 5
+    }]}],
+    "PermissionRequest": [{"hooks": [{
+      "type": "command",
+      "command": "'/caminho/Sky Voice.app/Contents/MacOS/sky-voice' alert --agent claude --project 'Projeto Piloto'",
+      "timeout": 5
+    }]}]
+  }
+}
+```
+
+### Codex
+
+Use `.codex/hooks.json` na raiz de um projeto confiável. Revise e autorize o hook na interface do Codex quando solicitado. O adaptador devolve `{}` e deixa as decisões de conclusão e aprovação com o Codex. [Referência de hooks do Codex](https://learn.chatgpt.com/docs/hooks)
+
+```json
+{
+  "hooks": {
+    "Stop": [{"hooks": [{
+      "type": "command",
+      "command": "'/caminho/Sky Voice.app/Contents/MacOS/sky-voice' alert --agent codex --project 'Projeto Piloto'",
+      "timeout": 5
+    }]}],
+    "PermissionRequest": [{"hooks": [{
+      "type": "command",
+      "command": "'/caminho/Sky Voice.app/Contents/MacOS/sky-voice' alert --agent codex --project 'Projeto Piloto'",
+      "timeout": 5
+    }]}]
+  }
+}
+```
+
+### Fila, privacidade e teste rápido
+
+- A fila usa uma janela de 150 ms para agrupar conclusões e prioriza pedidos de atenção que ainda aguardam reprodução. Uma leitura manual pausa o aviso em andamento, que retoma quando o leitor voltar a ficar livre. Use **Silenciar e limpar fila** para descartar o áudio atual e os avisos pendentes. Desmarque **Ativar avisos locais** para parar de receber eventos. Remova os hooks acrescidos para desativar a integração no projeto.
+- O adaptador lê até 1 MiB de JSON por até um segundo. Só envia pelo socket do usuário a origem, o tipo de evento, hashes dos identificadores necessários para deduplicação e o rótulo opcional. A função usa síntese local e dispensa rede e credenciais. Nenhum prompt, caminho de projeto, argumento de ferramenta ou transcrição é encaminhado ao app. Use rótulos que possam ser falados em público.
+- O socket tem acesso restrito à conta do macOS. A escolha de projetos é feita nos hooks que você ativa. Processos da mesma conta podem enviar avisos, e a interface trata esses eventos apenas como mensagens para reprodução.
+- A fila aceita até 16 avisos pendentes. Eventos iguais são suprimidos por até cinco minutos quando o hook traz um identificador de ocorrência. Sem esse identificador, aplica-se uma janela de três segundos por sessão e tipo. O app fechado, a recepção desativada e a fila cheia podem descartar avisos. O evento `Stop` indica o fim de uma resposta. A execução de tarefas em segundo plano e a resolução de pedidos de atenção têm ciclos próprios.
+- O app mantém em memória o áudio do último aviso concluído de até 4 MiB. **Avisos → Salvar último aviso** grava esse áudio no destino padrão da interface, com as mesmas proteções dos outros WAVs. Desativar a recepção ou fechar o app descarta a fila e o último áudio em memória.
+
+Para verificar a recepção sem editar a configuração de um agente, ative os avisos no app aberto e envie este evento sintético de um diretório temporário. Use o caminho absoluto do binário no lugar do exemplo.
+
+```sh
+cli='/caminho/Sky Voice.app/Contents/MacOS/sky-voice'
+printf '%s\n' '{"hook_event_name":"Stop","session_id":"teste-local"}' |
+  "$cli" alert --agent claude --project 'Teste local'
+```
 
 ## Onde encontrar e reutilizar os áudios
 
@@ -217,19 +296,20 @@ Execute na raiz do projeto, com as mesmas ferramentas usadas para compilar.
 ./scripts/test.sh
 ```
 
-A primeira opção usa dados sintéticos, incluindo PCM, WAV e MP3, transportes em memória e reprodutores simulados. A segunda acrescenta síntese local de uma frase de demonstração com vozes da Apple em português. Os testes usam pastas temporárias em `.build/`, sem usar a pasta pessoal de gravações. Não usam credenciais, não fazem chamadas às APIs e não iniciam o aplicativo. O executável de testes é compilado sem `LiveTransport.swift`.
+A primeira opção usa dados sintéticos, incluindo PCM, WAV e MP3, transportes em memória e reprodutores simulados. A segunda acrescenta síntese local de uma frase de demonstração com vozes da Apple em português. Os testes usam pastas temporárias em `.build/` e, para o socket de avisos, em `/tmp`. Eles dispensam credenciais e chamadas às APIs. O executável de testes é compilado sem `LiveTransport.swift` e roda sem abrir o app ou configurar hooks de agentes.
 
 | Área | Cobertura |
 | --- | --- |
 | Áudio e arquivos | Reabertura e leitura dos WAVs dos três modos com AVFoundation, comparação das amostras, MP3 mono e estéreo, ordem de trechos, remoção de ID3, nomes exclusivos, permissões, colisões, destino inválido, cancelamento e limpeza de temporários. |
 | Conclusão da leitura | Um único arquivo para vários trechos. Nenhum arquivo ao parar, receber evento atrasado, falhar a reprodução ou divergir a transcrição, inclusive depois de um trecho reproduzido. |
 | Interface | Controles reais do AppKit em memória. Abas, avisos, retenção da chave ao voltar à leitura e descarte ao apagar, trocar de provedor ou encerrar. Um ID suspeito da ElevenLabs é bloqueado no formulário e no cliente. Um ID válido aciona o transporte simulado. |
-| Linha de comando | Ajuda, vozes, argumentos, texto de arquivo e `stdin`, autorização da rede, chave por descritor, WAV e JSON nos três modos, erros de entrada, síntese, fidelidade e gravação. |
+| Linha de comando | Ajuda, vozes, argumentos, texto de arquivo e `stdin`, autorização da rede, chave por descritor, WAV e JSON nos três modos, fala direta simulada, marcas de latência, erros de entrada, síntese, fidelidade e gravação. |
 | Leitura em nuvem | Eventos Realtime, áudio e transcrição, erros de resposta, credenciais sintéticas, cancelamento, tempo esgotado, modelos, isolamento entre provedores e ausência de segredos nas mensagens. |
 | Leitura local | Conversão de amostras e destaque com ou sem marcadores. Na suíte completa, Luciana e Joana produziram áudio não silencioso em memória no Mac de teste. |
 | Segurança | Bloqueio de chave no texto, prazo de leitura do descritor, resposta acima do limite, MP3 incompleto, pasta redirecionada, permissões compartilhadas e ACLs em pastas sintéticas. |
+| Avisos locais | Entradas sintéticas dos dois agentes, descarte de conteúdo privado, socket temporário com ouvinte único, prioridade, agrupamento, deduplicação, pausa para leitura manual e WAV privado sob demanda. |
 
-**Experiência real relatada pelo usuário.** A OpenAI Realtime reproduziu fielmente uma frase curta em um teste anterior ao salvamento. O usuário também confirmou na versão 1.3.0 que uma leitura local gerou um WAV e que o Finder o abriu corretamente. Na versão 1.4.0, as integrações online foram exercitadas apenas com transportes simulados.
+**Experiência real relatada pelo usuário.** A OpenAI Realtime reproduziu fielmente uma frase curta em um teste anterior ao salvamento. O usuário também confirmou na versão 1.3.0 que uma leitura local gerou um WAV e que o Finder o abriu corretamente. A ElevenLabs leu com sucesso um trecho curto em um teste real relatado pelo usuário. Leituras longas na ElevenLabs seguem pendentes de validação real.
 
 ## Estrutura e desenvolvimento
 
