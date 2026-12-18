@@ -13,6 +13,8 @@ final class OpenAISpeech: Sendable {
     static let maxEventBytes = 2 * 1024 * 1024
     static let maxTranscriptBytes = 8 * 1024
     static let model = "gpt-realtime-2.1-mini"
+    // Referência pública conferida em 18/12/2026. A API cobra pelo uso efetivo.
+    static let costNotice = "O texto será enviado à OpenAI com \(model) e poderá gerar custos. A tarifa por milhão de tokens é de US$ 0,60 para texto de entrada e US$ 20,00 para áudio de saída."
     typealias Transport = @Sendable (URLRequest) throws -> any RealtimeSocket
 
     private let transport: Transport

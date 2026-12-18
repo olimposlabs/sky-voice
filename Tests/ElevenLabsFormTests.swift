@@ -91,6 +91,7 @@ func runElevenLabsFormTests() async throws {
     enter("MARCADOR_OPENAI_INVALIDO", into: key)
     try choose(tabs, 0)
     guard key.isHiddenOrHasHiddenAncestor, visibleLabel("enviado à OpenAI"), visibleLabel("gerar custos"),
+          visibleLabel("gpt-realtime-2.1-mini"), visibleLabel("US$ 20,00"),
           controls.compactMap({ $0 as? NSButton }).contains(where: { $0.title == "Ler com OpenAI" && $0.isEnabled })
     else { throw FormError("A leitura da OpenAI perdeu a chave da sessão ou o aviso.") }
 

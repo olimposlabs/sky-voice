@@ -245,7 +245,17 @@ A síntese prepara a leitura em memória antes de começar a tocar. Textos longo
 
 ### API da OpenAI
 
-**Ler com OpenAI** envia o texto à OpenAI e pode gerar custos. Escolha, por exemplo, **Marin** ou **Cedar**. A conta precisa ter acesso ao modelo [gpt-realtime-2.1-mini](https://developers.openai.com/api/docs/models/gpt-realtime-2.1-mini). Desde a versão 1.2, o Sky Voice usa a Realtime API, seguindo a [orientação de migração da OpenAI](https://developers.openai.com/api/docs/guides/text-to-speech).
+**Ler com OpenAI** envia o texto à OpenAI e pode gerar custos. A interface e a CLI usam `gpt-realtime-2.1-mini`, a opção Realtime de menor tarifa na tabela consultada em 18/12/2026. **Marin** é a voz inicial e **Cedar** é outra opção. A tabela publica tarifas por modelo e modalidade, sem preços separados por voz. O nível gratuito consta como indisponível para esse modelo. A execução depende do acesso do projeto da API e dos limites da conta. [Modelo e disponibilidade](https://developers.openai.com/api/docs/models/gpt-realtime-2.1-mini)
+
+| Modelo | Entrada de texto por milhão de tokens | Saída de áudio por milhão de tokens |
+| --- | ---: | ---: |
+| `gpt-realtime-2.1-mini` | US$ 0,60 | US$ 20,00 |
+| `gpt-realtime-2.1` | US$ 4,00 | US$ 64,00 |
+| `gpt-audio-1.5` (Chat Completions) | US$ 2,50 | US$ 64,00 |
+
+Na Realtime Mini, a saída de texto tem tarifa publicada de US$ 2,40 por milhão de tokens. A interface e o `stderr` da CLI mostram as tarifas de referência de entrada de texto e saída de áudio antes do envio. Cada trecho inclui as instruções de narração. A cobrança depende do uso efetivo de tokens. [Tarifas da OpenAI](https://developers.openai.com/api/docs/pricing) · [Medição de uso](https://developers.openai.com/api/docs/guides/voice-latency-cost?voice-api=realtime)
+
+Os modelos `tts-1`, `tts-1-hd` e `gpt-4o-mini-tts` têm encerramento anunciado para **6 de janeiro de 2027**. Desde a versão 1.2, o Sky Voice usa a Realtime API, o caminho indicado para a substituição. O modelo da Realtime Mini é incompatível com `/v1/audio/speech`. A interface e a CLI mantêm o modelo fixo, sem troca automática em caso de falha. [Guia de voz da OpenAI](https://developers.openai.com/api/docs/guides/text-to-speech) · [Desativações](https://developers.openai.com/api/docs/deprecations)
 
 O app cria uma [conexão WebSocket](https://developers.openai.com/api/docs/guides/voice-websockets?api=realtime) por trecho em `wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini`. Ele envia o texto separado das instruções de narração em português brasileiro, sem usar microfone, histórico ou ferramentas. O modelo é orientado a narrar inclusive perguntas e comandos, sem respondê-los.
 

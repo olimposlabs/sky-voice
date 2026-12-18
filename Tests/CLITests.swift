@@ -194,6 +194,7 @@ func runCLITests() async throws {
     let openFile = try Data(contentsOf: openResult.output())
     let openInputs = await openAI.inputs
     precondition(openInputs == [first, demo] && openResult.stderr.contains("OpenAI") && openResult.stderr.contains("custos"))
+    precondition(openResult.stderr.contains("gpt-realtime-2.1-mini") && openResult.stderr.contains("US$ 20,00"))
     let openRate = try PCM.checkedRate(openFile)
     precondition(openRate == 24_000 && openFile.dropFirst(44) == Data([1, 2, 3, 4, 1, 2, 3, 4]))
     await openAI.replaceNextTranscript(with: "Texto divergente.")

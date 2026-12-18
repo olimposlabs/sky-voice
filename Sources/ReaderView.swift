@@ -266,7 +266,7 @@ final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
         keyField.frame = NSRect(x: 18, y: 91, width: width - 180, height: 33)
         forgetButton.frame = NSRect(x: width - 154, y: 92, width: 137, height: 31)
 
-        let warningHeight: CGFloat = mode == .openAI ? 74 : 62
+        let warningHeight: CGFloat = mode == .openAI ? 90 : 62
         notice.frame = NSRect(x: margin, y: 0, width: width, height: warningHeight)
         warningIcon.frame = NSRect(x: 14, y: 11, width: 21, height: 21)
         warning.frame = NSRect(x: 43, y: 11, width: width - 57, height: warningHeight - 18)
@@ -354,9 +354,10 @@ final class ReaderView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
                 voiceMenu.selectItem(at: localIndex)
             }
         case .openAI:
-            subtitle.stringValue = "OpenAI Realtime · Voz por IA"
+            subtitle.stringValue = "OpenAI Realtime Mini · Voz por IA"
             configureOnline(provider: "OpenAI", cost: "poderá gerar custos")
-            warning.stringValue += " A IA pode alterar palavras. Se a transcrição divergir, o app interrompe a leitura."
+            warning.stringValue = OpenAISpeech.costNotice
+                + " A IA pode alterar palavras. O app bloqueia trechos com transcrição divergente."
             voiceMenu.addItems(withTitles: OpenAISpeech.voices.map { $0.capitalized })
             voiceMenu.selectItem(at: openAIIndex)
         case .elevenLabs:

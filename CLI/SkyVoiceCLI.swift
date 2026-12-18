@@ -294,7 +294,7 @@ private enum Provider: String {
     var notice: String {
         switch self {
         case .local: return ""
-        case .openAI: return "O texto será enviado à OpenAI e poderá gerar custos."
+        case .openAI: return OpenAISpeech.costNotice
         case .elevenLabs: return "O texto será enviado à ElevenLabs e consumirá créditos."
         }
     }
